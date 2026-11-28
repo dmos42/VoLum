@@ -500,6 +500,19 @@ Two more modes prove what one instance cannot (issue #19):
   (component and controller `getState`), change the parameter, `setState` on the host's
   thread, and require the saved value back.
 
+The editor's idle callbacks ride one timer whose thread measures what every tick costs
+the UI thread (issue #21): when the p99 of the last 128 ticks exceeds the whole period,
+queueing another tick would only grow a backlog the UI thread can never drain, so the
+timer holds it back and lets one through every eight skips to re-measure — if the load
+was a burst the fresh samples pull the p99 back under and the ticks resume, if it is
+sustained the gate keeps holding. The audio path is untouched either way. Two variables
+instrument it for tests: `VOLUM_TIMER_SLOW_US` injects a fixed per-tick cost (a harness
+cannot overload a real editor from a script), and `VOLUM_TIMER_GATE_LOG` makes the gate
+say on stderr when it skips (`[timer-gate] p99=… > periode=… : tick ignore`) and when it
+probes (`tick d'essai apres 8 reports`). CI runs both directions: with the injection the
+gate must hold without hurting the audio block count, without it a normal editor must
+never trip it.
+
 `--resize` exists because a crash was invisible without it. A DAW sizes the editor inside its
 own container, so the plug-in only ever sees a ConfigureNotify for a window whose size it does
 not own; Carla took a SIGSEGV on the first such size, in `IGraphicsNanoVG::EndFrame()` reading

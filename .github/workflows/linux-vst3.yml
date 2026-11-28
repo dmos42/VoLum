@@ -350,6 +350,47 @@ jobs:
             || { echo 'UnserializeState n a rien ecrit dans le journal'; exit 1; }
         shell: bash
 
+      - name: The idle gate skips ticks that cost more than their period
+        # Issue #21: the timer's thread measures what each tick costs the UI thread and
+        # stops queueing new ones when the p99 of the recent window exceeds the whole
+        # period - queuing would only grow the backlog. The probe cannot overload a
+        # real editor from a script, so VOLUM_TIMER_SLOW_US injects a 60 ms cost per
+        # tick, far above the 20 ms idle period: the gate must hold ("tick ignore"),
+        # re-measure through the probe ticks it lets through every eight skips ("tick
+        # d'essai"), and never touch the audio path (same block count and verdict as
+        # without the gate). Without the injection the same run must stay gate-free,
+        # which is the editor's everyday case.
+        run: |
+          set -o pipefail
+          gate="$(mktemp)"
+          xvfb-run -a -s "-screen 0 1920x1080x24" \
+            env VOLUM_TIMER_SLOW_US=60000 VOLUM_TIMER_GATE_LOG=1 \
+            ./build/linux/volum-vst3-probe \
+            build/linux/VoLum.vst3/Contents/x86_64-linux/VoLum.vst3.so \
+            --ui --seconds 10 --uiseconds 8 \
+            --resize 1:900x700 --resize 2:1x1 --resize 3:900x700 >"$gate" 2>&1
+          code=$?
+          tail -30 "$gate"
+          [ "$code" -eq 0 ] || exit "$code"
+          grep -q 'timer-gate.*tick ignore' "$gate" \
+            || { echo 'la porte ne s est jamais fermee'; exit 1; }
+          grep -q "tick d'essai" "$gate" \
+            || { echo 'la porte ne re-mesure jamais la charge'; exit 1; }
+          grep -Eq 'traitement : 93[6-9] blocs de 512, erreurs=0' "$gate" \
+            || { echo 'le traitement audio a souffert de la porte'; exit 1; }
+          grep -q 'verdict : sortie sonore' "$gate" \
+            || { echo 'la porte a coupe le son'; exit 1; }
+          code=0
+          plain="$(xvfb-run -a ./build/linux/volum-vst3-probe \
+            build/linux/VoLum.vst3/Contents/x86_64-linux/VoLum.vst3.so \
+            --ui --seconds 1 --uiseconds 2 2>&1)" || code=$?
+          printf '%s\n' "$plain"
+          [ "$code" -eq 0 ] || exit "$code"
+          printf '%s\n' "$plain" | grep -q 'timer-gate' \
+            && { echo 'la porte se ferme alors que rien ne surcharge'; exit 1; }
+          true
+        shell: bash
+
       - name: Check the plug-in reacts to MIDI
         # The recall path end to end (issue #11): a controller sends CC #102, the
         # probe hands it to the plug-in the way a DAW would (the block's event
