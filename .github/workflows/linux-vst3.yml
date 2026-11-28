@@ -262,23 +262,170 @@ jobs:
             --resize 4:1x1 --resize 5:900x700
         shell: bash
 
+      - name: Check the XSETTINGS parser
+        # The HiDPI fix (issue #16) reads the desktop's scale from
+        # _XSETTINGS_SETTINGS; the parser is checked against handcrafted blobs,
+        # including big-endian ones and truncated ones, without a display.
+        run: ./build/linux/volum-xsettings-check
+        shell: bash
+
+      - name: Render the editor at a fractional desktop scale
+        # A 150% desktop (Xft.dpi 144) used to leave the editor at 96 dpi and let the
+        # X server stretch the surface - the blur (issue #16). With the scale applied
+        # the back buffer itself is 1.5x the editor's logical size (the frame captures
+        # prove it: same window, wider buffer), and the message box still answers
+        # through the button rects the platform computes at that scale. On a plain
+        # Xvfb there is no XSETTINGS manager, so the override is what stands in for
+        # the desktop.
+        run: |
+          cap="$(mktemp -d)"
+          dims() { head -2 "$1" | tail -1; }
+          xvfb-run -a -s "-screen 0 1440x900x24" \
+            env VOLUM_LINUX_CAPTURE="$cap/base" \
+            ./build/linux/volum-vst3-probe \
+            build/linux/VoLum.vst3/Contents/x86_64-linux/VoLum.vst3.so \
+            --ui --seconds 1 --uiseconds 2 >/dev/null 2>&1
+          code=0
+          out="$(xvfb-run -a -s "-screen 0 1440x900x24" \
+            env VOLUM_LINUX_CAPTURE="$cap/scaled" VOLUM_SCREEN_SCALE=1.5 \
+            ./build/linux/volum-vst3-probe \
+            build/linux/VoLum.vst3/Contents/x86_64-linux/VoLum.vst3.so \
+            --ui --seconds 1 --uiseconds 2 2>&1)" || code=$?
+          printf '%s\n' "$out" | grep '\[capture\]' | head -6 || true
+          [ "$code" -eq 0 ] || exit "$code"
+          read -r bw bh <<<"$(dims "$cap/base.1.ppm")"
+          read -r sw sh <<<"$(dims "$cap/scaled.1.ppm")"
+          echo "100% : ${bw}x${bh} - 150% : ${sw}x${sh}"
+          printf '%s %s %s %s\n' "$bw" "$bh" "$sw" "$sh" | awk \
+            '{ if ($3 < $1*1.49 || $3 > $1*1.51 || $4 < $2*1.49 || $4 > $2*1.51) {
+                 print "le rendu a 150% nest pas 1,5x le rendu a 100%"; exit 1 } }'
+          code=0
+          out="$(VOLUM_SCREEN_SCALE=1.5 xvfb-run -a build/linux/volum-msgbox-check 2>&1)" || code=$?
+          printf '%s\n' "$out"
+          [ "$code" -eq 0 ] || exit "$code"
+          printf '%s\n' "$out" | grep -q 'boite de message conforme' \
+            || { echo "la boite de message ne repond plus a l'echelle 1,5"; exit 1; }
+        shell: bash
+
+      - name: Two VoLum instances in one process
+        # A DAW session holds two or three VoLum instances over the same dlopen()ed
+        # module (issue #19): each keeps its own parameters, both editors run side by
+        # side and survive each other's close, both play sound, and the teardown order
+        # (editor A, editor B, instance B, instance A) leaves the process clean.
+        run: |
+          set -o pipefail
+          xvfb-run -a -s "-screen 0 1920x1080x24" \
+            ./build/linux/volum-vst3-probe \
+            build/linux/VoLum.vst3/Contents/x86_64-linux/VoLum.vst3.so \
+            --two-instances --ui --seconds 1 --uiseconds 5 \
+            --param 0:0.9 --param2 0:0.1 \
+            --out-file /tmp/ci-two-a.wav --out-file2 /tmp/ci-two-b.wav \
+            --resize 1:900x700 --resize2 2:640x480 \
+            --midi 0.5:B0:66:00 --midi2 0.5:B0:66:01 | tee /tmp/ci-two.log
+          grep -q 'chaque instance garde ses propres parametres' /tmp/ci-two.log
+          grep -q 'les deux instances sortent du son' /tmp/ci-two.log
+          grep -q "l'editeur B survit a la fermeture de l'editeur A" /tmp/ci-two.log
+          grep -q 'deux instances, une seule decharge, sortie propre' /tmp/ci-two.log
+        shell: bash
+
+      - name: A host restore restores the saved state
+        # The sequence a preset recall runs against the restore gate (issue #19): set a
+        # continuous parameter (index 1, Input - Bypass is binary and 0.25 would mean
+        # nothing), save the state the way a host does (the component's getState - the
+        # controller shares the same object and writes nothing itself), change the
+        # parameter, setState + setComponentState on the host's thread - the thread the
+        # HostRestoreDelegate gate guards for - and require the saved value back. The
+        # plug-in's [state] lines prove UnserializeState walked; the sanitizer job runs
+        # this same sequence with ASan+UBSan watching.
+        run: |
+          xdg="$(mktemp -d)"
+          export XDG_CONFIG_HOME="$xdg"
+          out="$(./build/linux/volum-vst3-probe \
+            build/linux/VoLum.vst3/Contents/x86_64-linux/VoLum.vst3.so \
+            --preset-recall --param 1:0.25 2>&1)"
+          code=$?
+          printf '%s\n' "$out"
+          [ "$code" -eq 0 ] || exit "$code"
+          printf '%s\n' "$out" | grep -q 'restauration conforme' \
+            || { echo 'la restauration n a pas remis la valeur sauvegardee'; exit 1; }
+          grep -q '\[state\]' "$xdg/VoLum/volum.log" \
+            || { echo 'UnserializeState n a rien ecrit dans le journal'; exit 1; }
+        shell: bash
+
+      - name: The idle gate skips ticks that cost more than their period
+        # Issue #21: the timer's thread measures what each tick costs the UI thread and
+        # stops queueing new ones when the p99 of the recent window exceeds the whole
+        # period - queuing would only grow the backlog. The probe cannot overload a
+        # real editor from a script, so VOLUM_TIMER_SLOW_US injects a 60 ms cost per
+        # tick, far above the 20 ms idle period: the gate must hold ("tick ignore"),
+        # re-measure through the probe ticks it lets through every eight skips ("tick
+        # d'essai"), and never touch the audio path (same block count and verdict as
+        # without the gate). Without the injection the same run must stay gate-free,
+        # which is the editor's everyday case.
+        run: |
+          set -o pipefail
+          gate="$(mktemp)"
+          xvfb-run -a -s "-screen 0 1920x1080x24" \
+            env VOLUM_TIMER_SLOW_US=60000 VOLUM_TIMER_GATE_LOG=1 \
+            ./build/linux/volum-vst3-probe \
+            build/linux/VoLum.vst3/Contents/x86_64-linux/VoLum.vst3.so \
+            --ui --seconds 10 --uiseconds 8 \
+            --resize 1:900x700 --resize 2:1x1 --resize 3:900x700 >"$gate" 2>&1
+          code=$?
+          tail -30 "$gate"
+          [ "$code" -eq 0 ] || exit "$code"
+          grep -q 'timer-gate.*tick ignore' "$gate" \
+            || { echo 'la porte ne s est jamais fermee'; exit 1; }
+          grep -q "tick d'essai" "$gate" \
+            || { echo 'la porte ne re-mesure jamais la charge'; exit 1; }
+          grep -Eq 'traitement : 93[6-9] blocs de 512, erreurs=0' "$gate" \
+            || { echo 'le traitement audio a souffert de la porte'; exit 1; }
+          grep -q 'verdict : sortie sonore' "$gate" \
+            || { echo 'la porte a coupe le son'; exit 1; }
+          code=0
+          plain="$(xvfb-run -a ./build/linux/volum-vst3-probe \
+            build/linux/VoLum.vst3/Contents/x86_64-linux/VoLum.vst3.so \
+            --ui --seconds 1 --uiseconds 2 2>&1)" || code=$?
+          printf '%s\n' "$plain"
+          [ "$code" -eq 0 ] || exit "$code"
+          printf '%s\n' "$plain" | grep -q 'timer-gate' \
+            && { echo 'la porte se ferme alors que rien ne surcharge'; exit 1; }
+          true
+        shell: bash
+
       - name: Check the plug-in reacts to MIDI
         # The recall path end to end (issue #11): a controller sends CC #102, the
         # probe hands it to the plug-in the way a DAW would (the block's event
         # list), the plug-in decodes it to a recall and answers in its diagnostic
         # log once the idle timer runs it - either "recall slot=" or "has no
         # playable Sound; ignored", both of which prove the path was walked.
+        #
+        # The same run sends UMP (issue #20): a well-formed 32-bit packet carrying
+        # the same CC #102 - iPlug 2 does not translate UMP, so the expected answer
+        # is a clean drop - and a truncated 128-bit packet, which must never crash
+        # or corrupt the block. The MIDI 1 CC in the middle proves the module was
+        # alive and answering all along; the [ump] lines are the probe's own record
+        # of what was handed over, and the log tail shows the module's side.
         run: |
           xdg="$(mktemp -d)"
           export XDG_CONFIG_HOME="$xdg"
           out="$(xvfb-run -a ./build/linux/volum-vst3-probe \
             build/linux/VoLum.vst3/Contents/x86_64-linux/VoLum.vst3.so \
-            --ui --seconds 1 --uiseconds 4 --midi 0.5:B0:66:07 2>&1)"
+            --ui --seconds 1 --uiseconds 4 --midi 0.5:B0:66:07 \
+            --ump 0.2:20:B0:66:07 --ump 0.8:40:81:70:70:60:20:00:00 2>&1)"
           code=$?
           printf '%s\n' "$out"
           [ "$code" -eq 0 ] || exit "$code"
+          printf '%s\n' "$out" | grep -c '\[ump\]' | grep -qx 2 \
+            || { echo "les paquets UMP n ont pas tous ete remis"; exit 1; }
+          printf '%s\n' "$out" | grep -q 'erreurs=0' \
+            || { echo "un paquet UMP a corrompu le traitement"; exit 1; }
+          printf '%s\n' "$out" | grep -q 'verdict : sortie sonore' \
+            || { echo "un paquet UMP a coupe le son"; exit 1; }
           grep -q '\[midi\]' "$xdg/VoLum/volum.log" \
             || { echo "le plug-in n'a rien repondu au recall CC 102 : chemin MIDI casse"; exit 1; }
+          echo "--- journal du module apres MIDI 1 + UMP ---"
+          tail -5 "$xdg/VoLum/volum.log"
         shell: bash
 
       - name: Run the live host over a file
@@ -493,4 +640,56 @@ jobs:
           out="$(NeuralAmpModeler/linux/test/rig-import-test.bash build/linux-asan 2>&1)" || code=$?
           printf '%s\n' "$out"
           [ "$code" -eq 0 ] || exit "$code"
+        shell: bash
+
+      - name: Two instances and a host restore, under the sanitizers
+        # The two-instance lifecycle and the preset-recall sequence are the paths where
+        # a static-lifetime bug would show (issue #19): both editors share one
+        # dlopen()ed module, and the restore runs on the host's thread through the gate.
+        env:
+          ASAN_OPTIONS: detect_leaks=0:halt_on_error=1
+        run: |
+          code=0
+          out="$(xvfb-run -a -s "-screen 0 1920x1080x24" \
+            build/linux-asan/volum-vst3-probe \
+            build/linux-asan/VoLum.vst3/Contents/x86_64-linux/VoLum.vst3.so \
+            --two-instances --ui-only --ui --uiseconds 4 \
+            --param 0:0.9 --param2 0:0.1 \
+            --resize 1:900x700 --resize2 2:1x1 2>&1)" || code=$?
+          printf '%s\n' "$out"
+          [ "$code" -eq 0 ] || exit "$code"
+          code=0
+          xdg="$(mktemp -d)"
+          out="$(env XDG_CONFIG_HOME="$xdg" build/linux-asan/volum-vst3-probe \
+            build/linux-asan/VoLum.vst3/Contents/x86_64-linux/VoLum.vst3.so \
+            --preset-recall --param 1:0.25 2>&1)" || code=$?
+          printf '%s\n' "$out"
+          [ "$code" -eq 0 ] || exit "$code"
+          printf '%s\n' "$out" | grep -q 'restauration conforme'
+          grep -q '\[state\]' "$xdg/VoLum/volum.log" \
+            || { echo 'UnserializeState n a rien ecrit dans le journal'; exit 1; }
+        shell: bash
+
+      - name: UMP packets through the module, under the sanitizers
+        # Issue #20 under ASan+UBSan: the kDataEvent path a MIDI 2 host uses goes
+        # straight into ProcessSysEx, which VoLum does not implement - a dangling or
+        # oversized read there would only ever show here. A well-formed 32-bit packet
+        # and a truncated 128-bit one ride the same run; the answer must be a clean
+        # drop, and the audio verdict must not move. This build has
+        # -DVOLUM_COPY_RIGS=OFF, so the plug-in ships no rig and silence (exit 6) is
+        # its expected verdict - what matters is no sanitizer abort, erreurs=0 and
+        # both packets delivered; the sounding-output claim lives in the main job.
+        env:
+          ASAN_OPTIONS: detect_leaks=0:halt_on_error=1
+        run: |
+          code=0
+          out="$(build/linux-asan/volum-vst3-probe \
+            build/linux-asan/VoLum.vst3/Contents/x86_64-linux/VoLum.vst3.so \
+            --seconds 1 --ump 0.3:20:B0:66:07 --ump 0.4:40:81:70:70:60:20:00:00 2>&1)" || code=$?
+          printf '%s\n' "$out"
+          [ "$code" -eq 0 ] || [ "$code" -eq 6 ] || exit "$code"
+          printf '%s\n' "$out" | grep -c '\[ump\]' | grep -qx 2 \
+            || { echo "les paquets UMP n ont pas tous ete remis"; exit 1; }
+          printf '%s\n' "$out" | grep -q 'erreurs=0' \
+            || { echo "un paquet UMP a corrompu le traitement"; exit 1; }
         shell: bash

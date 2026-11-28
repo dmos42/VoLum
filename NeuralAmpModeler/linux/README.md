@@ -488,6 +488,39 @@ Other flags: `--seconds N`, `--rate R`, `--param IDX:VAL` (normalized), `--ui-on
 `--resize SEC:WxH` (repeatable). Exit code 0 means the module loaded, processed without a
 crash and, with `--ui`, that the editor opened and closed cleanly.
 
+Two more modes prove what one instance cannot (issue #19):
+
+- `--two-instances` loads the module once and instantiates it twice — the situation every
+  DAW session with a clean, a crunch and a lead VoLum is in. The `2`-suffixed flags
+  (`--param2`, `--resize2`, `--click2`, `--midi2`, `--out-file2`) address the second
+  instance; each keeps its own parameters, both editors run side by side and survive each
+  other's close, and the teardown walks editor A, editor B, instance B, instance A.
+- `--preset-recall` plays a host's preset save/restore against the restore gate
+  (`VoLumHostRestoreGate.h`): set a parameter, save the state the way a DAW does
+  (component and controller `getState`), change the parameter, `setState` on the host's
+  thread, and require the saved value back.
+
+MIDI 2 has its own flag too: `--ump SEC:HEX:HEX` hands the module a UMP packet as the
+kDataEvent a host that speaks MIDI 2 uses (issue #20). Nothing in iPlug 2's MIDI-in path
+translates UMP today, so the documented answer is a clean drop - what the option exists to
+prove is that a well-formed packet and a truncated one (a sloppy host's 8 bytes of a
+128-bit note-on) both come back out the other side with the audio untouched, never a crash
+and never a corrupted block; the CI run pairs them with a MIDI 1 CC #102 so the module's
+liveness is asserted in the same breath, and the same pair runs under the sanitizers.
+
+The editor's idle callbacks ride one timer whose thread measures what every tick costs
+the UI thread (issue #21): when the p99 of the last 128 ticks exceeds the whole period,
+queueing another tick would only grow a backlog the UI thread can never drain, so the
+timer holds it back and lets one through every eight skips to re-measure — if the load
+was a burst the fresh samples pull the p99 back under and the ticks resume, if it is
+sustained the gate keeps holding. The audio path is untouched either way. Two variables
+instrument it for tests: `VOLUM_TIMER_SLOW_US` injects a fixed per-tick cost (a harness
+cannot overload a real editor from a script), and `VOLUM_TIMER_GATE_LOG` makes the gate
+say on stderr when it skips (`[timer-gate] p99=… > periode=… : tick ignore`) and when it
+probes (`tick d'essai apres 8 reports`). CI runs both directions: with the injection the
+gate must hold without hurting the audio block count, without it a normal editor must
+never trip it.
+
 `--resize` exists because a crash was invisible without it. A DAW sizes the editor inside its
 own container, so the plug-in only ever sees a ConfigureNotify for a window whose size it does
 not own; Carla took a SIGSEGV on the first such size, in `IGraphicsNanoVG::EndFrame()` reading
@@ -593,12 +626,18 @@ Not implemented yet, each with a `TODO(linux)` at the site:
   [issue #9](https://github.com/dmos42/VoLum/issues/9).
 * The window is X11 (GLX). On a Wayland desktop it runs through XWayland, so a Wayland-only
   compositor works but the window is an X11 one: no client-side decorations, and window
-  tiling and scaling follow XWayland. A native platform layer on the same `IGraphics`
+  tiling follows XWayland. HiDPI and fractional scaling no longer do: the editor reads the
+  desktop's scale from XSETTINGS' `Xft.dpi` (the GDK rule; 96 dpi = 100 %, 144 = 150 %,
+  with `Xft.dpi` from X resources as the fallback) at window open and renders at that
+  scale, so the surface is drawn at the target size instead of stretched by the X server.
+  The scale is read once at open — changing a desktop's scaling needs the editor reopened.
+  `VOLUM_SCREEN_SCALE` overrides it for tests, and the parser behind it is checked by
+  `volum-xsettings-check`. A native platform layer on the same `IGraphics`
   interface is [issue #12](https://github.com/dmos42/VoLum/issues/12).
 * Menus and text entry are drawn in-app by iPlug 2 (`IPopupMenuControl`,
   `ITextEntryControl`), not by the toolkit.
-* Not covered: MIDI 2, multiple simultaneous instances tested under a real host, HiDPI
-  fractional scaling, ARM (`aarch64-linux` is wired up in `CMakeLists.txt` but never built) —
+* Not covered: MIDI 2, multiple simultaneous instances tested under a real host, ARM
+  (`aarch64-linux` is wired up in `CMakeLists.txt` but never built) —
   [issue #6](https://github.com/dmos42/VoLum/issues/6).
 * The package carries no signature: the AppImage, its `.zsync`, the VST3 zip and
   `SHA256SUMS.txt` are built and published by CI
@@ -639,6 +678,25 @@ Before continuing here, compare with `feature/linux-18-callback-budget`: whoever
 up should pick one backend and move the missing pieces across, not grow a third fork. Their
 stage list (dialogs, standalone, packaging, e2e, MIDI, xrun, callback budget) is a better
 map of the remaining work than the list above.
+
+### Tracking upstream releases (issue #22)
+
+This port deliberately does not touch the audio code, and every release note says so with
+its "same amp as" line — a promise that only holds if upstream's releases are merged as
+they land. `.github/workflows/upstream-release-watch.yml` keeps the score: once a week and
+on demand it asks the API where `volum/linux-port` stands against upstream's latest release
+tag (a compare, no clone and no fork-side tags needed), and when the tag is not an ancestor
+of the branch it opens one `upstream-release` issue carrying the merge procedure. The
+procedure itself is the same for every release: merge the tag into `volum/linux-port` (the
+fork's changes live in `NeuralAmpModeler/linux/`, `packaging/`, `test/` and the iPlug 2
+fork, none of which upstream's audio work touches, so a merge conflict means the fork has
+drifted into audio code and must be re-read before it goes anywhere), push and let CI
+referee — `volum-wrapper-check`'s byte equality and the WAV comparison fail if the sound
+moved — then cut a `v<version>-linux.*` tag carrying the upstream number and write the
+matching "same amp as" line in the release notes. Verified as of this writing: upstream
+v1.3.1 (2026-10-18) is merged; `volum/linux-port` is 97 commits ahead of its tag, 0 behind.
+The convergence condition from #5 stands: if upstream ships Linux themselves, this port's
+pieces go upstream instead of a second port living on.
 
 ## Layout of the port
 

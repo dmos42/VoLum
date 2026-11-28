@@ -35,6 +35,7 @@
 #include <vector>
 
 #include "pluginterfaces/base/funknown.h"
+#include "pluginterfaces/base/ibstream.h"
 #include "pluginterfaces/base/ipluginbase.h"
 #include "pluginterfaces/gui/iplugview.h"
 #include "pluginterfaces/vst/ivstaudioprocessor.h"
@@ -448,6 +449,9 @@ struct Loaded
   vst::IEditController* controller = nullptr;
   std::string className;
   std::string cid;
+  std::string path; // the module .so, for a host that loads the same file twice
+  sdk::TUID classCid = {0}; // the class the first instance was created from
+  bool moduleOwner = true; // false on instances sharing a module load: InitModule/DeinitModule belong to the first
   int inChannels = 1;
   int outChannels = 1;
   HostComponentHandler handler; // must outlive the controller and the editor
@@ -458,6 +462,7 @@ struct Loaded
  * audio buses and report the channel counts. Returns a LoadStatus. */
 inline int loadPlugin(const std::string& path, Loaded& L, const LoadOptions& opt)
 {
+  L.path = path;
   L.lib = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
 
   if (!L.lib)
@@ -560,6 +565,7 @@ inline int loadPlugin(const std::string& path, Loaded& L, const LoadOptions& opt
     // class name is plain ASCII in this SDK revision.
     L.className = std::string(classInfo.name, strnlen(classInfo.name, sizeof(classInfo.name)));
     L.cid = cidToString(classInfo.cid);
+    memcpy(L.classCid, classInfo.cid, sizeof(sdk::TUID));
   }
 
   if (!L.component)
@@ -616,6 +622,89 @@ inline int loadPlugin(const std::string& path, Loaded& L, const LoadOptions& opt
         if (!opt.quiet)
           printf("  [%2d] id=%u \"%s\" defaut=%.3f pas=%d\n", int(p), info.id, toAscii(info.title).c_str(),
                info.defaultNormalizedValue, info.stepCount);
+    }
+  }
+
+  return kLoadOk;
+}
+
+/** One more instance of the class `proto` was created from, in the same module: what a
+ * DAW session with several VoLum instances holds. The factory and the dlopen handle are
+ * shared (a second dlopen only bumps the refcount, and the factory is the module's
+ * static one); what is not shared is the instance state - which is exactly the thing a
+ * static anywhere in the plug-in would corrupt across instances. InitModule/DeinitModule
+ * belong to the first load, the way a refcounted host runs them once per process. */
+inline int instantiateAnother(const Loaded& proto, Loaded& more)
+{
+  more.path = proto.path;
+  more.lib = dlopen(proto.path.c_str(), RTLD_NOW | RTLD_LOCAL);
+
+  if (!more.lib)
+  {
+    fprintf(stderr, "dlopen : %s\n", dlerror());
+    return kLoadCannotOpen;
+  }
+
+  more.factory = proto.factory;
+  more.moduleOwner = false;
+
+  if (!more.factory)
+    return kLoadNoFactory;
+
+  void* obj = nullptr;
+
+  if (more.factory->createInstance(proto.classCid, vst::IComponent::iid, &obj) != sdk::kResultOk || !obj)
+    return kLoadNoInstance;
+
+  vst::IComponent* candidate = static_cast<vst::IComponent*>(obj);
+
+  if (candidate->initialize(candidate) != sdk::kResultOk)
+  {
+    candidate->release();
+    return kLoadNoInstance;
+  }
+
+  void* procObj = nullptr;
+  candidate->queryInterface(vst::IAudioProcessor::iid, &procObj);
+
+  void* ctrlObj = nullptr;
+  candidate->queryInterface(vst::IEditController::iid, &ctrlObj);
+
+  if (!procObj && !ctrlObj)
+  {
+    candidate->terminate();
+    candidate->release();
+    return kLoadNoInstance;
+  }
+
+  more.component = candidate;
+  more.processor = static_cast<vst::IAudioProcessor*>(procObj);
+  more.controller = static_cast<vst::IEditController*>(ctrlObj);
+  more.className = proto.className;
+  more.cid = proto.cid;
+  memcpy(more.classCid, proto.classCid, sizeof(sdk::TUID));
+
+  if (more.controller)
+    more.controller->setComponentHandler(static_cast<vst::IComponentHandler*>(&more.handler));
+
+  // Buses, the same walk loadPlugin does, so the second instance plays through the
+  // same channel counts the first one negotiated.
+  for (int dir = 0; dir < 2; ++dir)
+  {
+    const vst::BusDirection direction = dir == 0 ? vst::kInput : vst::kOutput;
+    const int busCount = more.component->getBusCount(vst::MediaTypes::kAudio, direction);
+
+    for (int b = 0; b < busCount; ++b)
+    {
+      vst::BusInfo busInfo;
+
+      if (more.component->getBusInfo(vst::MediaTypes::kAudio, direction, b, busInfo) == sdk::kResultOk)
+      {
+        if (b == 0)
+          (dir == 0 ? more.inChannels : more.outChannels) = busInfo.channelCount > 0 ? busInfo.channelCount : 1;
+
+        more.component->activateBus(vst::MediaTypes::kAudio, direction, b, 1);
+      }
     }
   }
 
@@ -777,8 +866,12 @@ inline void unloadPlugin(Loaded& L)
 
   if (L.lib)
   {
-    if (auto deinit = reinterpret_cast<void (*)()>(dlsym(L.lib, "_Z12DeinitModulev")))
-      deinit();
+    // Only the load that ran InitModule owns the matching DeinitModule: a second
+    // dlopen of the same file bumped a refcount, and calling deinit once per unload
+    // would tear the shared statics down under the surviving load.
+    if (L.moduleOwner)
+      if (auto deinit = reinterpret_cast<void (*)()>(dlsym(L.lib, "_Z12DeinitModulev")))
+        deinit();
 
     dlclose(L.lib);
     L.lib = nullptr;

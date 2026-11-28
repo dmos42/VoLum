@@ -1,0 +1,85 @@
+name: Watch upstream releases
+
+# Issue #22 : ce port ne touche pas au code audio, et la promesse « same amp as »
+# des notes de version ne tient que si les publications de guitarlum/VoLum sont
+# fusionnées au fur et à mesure. Ce workflow ne fusionne rien tout seul : il
+# vérifie, une fois par semaine et à la demande, que la dernière publication
+# upstream est bien un ancêtre de volum/linux-port, et ouvre une issue de suivi
+# avec la procédure quand ce n'est pas le cas. Le compare passe par l'API - il
+# n'a besoin ni d'un clone complet, ni des tags du fork.
+
+on:
+  schedule:
+    - cron: "37 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: upstream-release-watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    name: upstream release merged into volum/linux-port ?
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Compare the latest upstream release with volum/linux-port
+        id: compare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          latest="$(gh api repos/guitarlum/VoLum/releases/latest --jq .tag_name)"
+          echo "derniere publication upstream : $latest"
+          status="$(gh api "repos/guitarlum/VoLum/compare/${latest}...dmos42:volum/linux-port" --jq .status)"
+          echo "position de volum/linux-port face au tag : $status"
+          echo "tag=$latest" >> "$GITHUB_OUTPUT"
+          if [ "$status" = "ahead" ] || [ "$status" = "identical" ]; then
+            echo "merged=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "merged=no" >> "$GITHUB_OUTPUT"
+          fi
+        shell: bash
+
+      - name: Open a tracking issue when a release is not merged yet
+        if: steps.compare.outputs.merged == 'no'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.compare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # Une seule issue ouverte à la fois : si une publication précédente est
+          # encore en attente de fusion, elle reste la référence, on n'en ouvre
+          # pas une deuxième par-dessus.
+          if [ "$(gh issue list --repo dmos42/VoLum --state open --label upstream-release --json number --jq 'length')" != "0" ]; then
+            echo "une issue de suivi upstream est deja ouverte : rien a creer"
+            exit 0
+          fi
+          gh label create upstream-release \
+            --repo dmos42/VoLum \
+            --description "une publication upstream attend sa fusion dans volum/linux-port" \
+            --color B60205 2>/dev/null || true
+          sed "s/@TAG@/${TAG}/g" .github/scripts/upstream-issue-body.md > /tmp/upstream-issue.md
+          gh issue create --repo dmos42/VoLum \
+            --label upstream-release \
+            --title "Upstream a publié ${TAG} : à fusionner dans volum/linux-port" \
+            --body-file /tmp/upstream-issue.md
+        shell: bash
+
+      - name: Report the day's verdict
+        env:
+          TAG: ${{ steps.compare.outputs.tag }}
+          MERGED: ${{ steps.compare.outputs.merged }}
+        run: |
+          if [ "$MERGED" = "yes" ]; then
+            echo "suivi a jour : $TAG est fusionne dans volum/linux-port, rien a faire"
+          else
+            echo "a traiter : $TAG n'est pas fusionne - une issue de suivi vient d'etre ouverte (ou existe deja)"
+          fi
+        shell: bash
