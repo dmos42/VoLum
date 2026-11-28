@@ -28,6 +28,12 @@
                                        into the audio run - what a connected controller
                                        would arrive as. The plug-in's answer is read
                                        from its diagnostic log, not from here
+                    [--ump SEC:HEX]    hand a UMP packet (MIDI 2) to the plug-in SEC
+                                       seconds into the audio run, as the kDataEvent a
+                                       host that speaks MIDI 2 uses - 20:B0:66:07 is
+                                       CC #102 value 7 as a 32-bit UMP. Repeatable;
+                                       well-formed and truncated packets both ride,
+                                       and the plug-in must at worst drop them clean
                     [--ui-only]        skip the audio run
 
  --two-instances     load the module once and instantiate it twice - what a DAW session
@@ -101,6 +107,11 @@ struct Options
   // audio run, the way a host would (the block's event list). What the plug-in does
   // with them is read from its own diagnostic log afterwards, not from here.
   std::vector<std::pair<double, std::vector<uint8_t>>> midi;
+  // --ump SEC:HEX - one UMP packet per option (MIDI 2), handed over as the kDataEvent
+  // a host that speaks MIDI 2 uses. Nothing in iPlug 2's MIDI-in path translates UMP
+  // today, so the answer these expect is a clean drop, and a truncated packet rides
+  // exactly the same: never a crash, never a corrupted stream (issue #20).
+  std::vector<std::pair<double, std::vector<uint8_t>>> ump;
   // The 2-suffixed options address the second instance of --two-instances.
   std::vector<std::pair<int, double>> params2;
   std::vector<std::pair<double, std::vector<uint8_t>>> midi2;
@@ -233,6 +244,48 @@ bool parseArgs(int argc, char** argv, Options& opt)
       }
 
       opt.midi.emplace_back(std::atof(v), std::move(bytes));
+    }
+    else if (const char* v = optionValue(arg, "--ump", i, argc, argv))
+    {
+      // SEC:HEX:HEX..., repeatable, one packet per option. The hex pairs are the UMP
+      // words back to back: 20:B0:66:07 is the recall CC as a well-formed 32-bit UMP
+      // packet, 40:81:70:70:60:20:00:00 the first half of a 128-bit note-on, that is
+      // a truncated packet a sloppy host could still put on the wire.
+      const char* colon = std::strchr(v, ':');
+
+      if (!colon)
+      {
+        fprintf(stderr, "--ump attend SECONDES:HEX:HEX...\n");
+        return false;
+      }
+
+      std::vector<uint8_t> bytes;
+      const char* p = colon + 1;
+
+      while (*p)
+      {
+        char hex[3] = { p[0], p[1], 0 };
+
+        if (!hex[1] || !std::isxdigit(hex[0]) || !std::isxdigit(hex[1]))
+        {
+          fprintf(stderr, "--ump attend des octets hexadecimaux separes par ':'\n");
+          return false;
+        }
+
+        bytes.push_back(static_cast<uint8_t>(std::strtoul(hex, nullptr, 16)));
+        p += 2;
+
+        if (*p == ':')
+          ++p;
+      }
+
+      if (bytes.empty() || bytes.size() > 16)
+      {
+        fprintf(stderr, "--ump attend entre 1 et 16 octets (un paquet UMP en tient 4, 8, 12 ou 16)\n");
+        return false;
+      }
+
+      opt.ump.emplace_back(std::atof(v), std::move(bytes));
     }
     else if (const char* v = optionValue(arg, "--midi2", i, argc, argv))
     {
@@ -880,6 +933,7 @@ int main(int argc, char** argv)
     Steinberg::Vst::EventList midiEvents;
     data.inputEvents = &midiEvents;
     size_t nextMidi = 0;
+    size_t nextUmp = 0;
 
     double peakIn = 0.0, peakOut = 0.0, sumOut = 0.0, sumIn = 0.0;
     long countedSamples = 0;
@@ -934,6 +988,28 @@ int main(int argc, char** argv)
           midiEvents.addEvent(ev);
 
         ++nextMidi;
+      }
+
+      while (nextUmp < opt.ump.size()
+             && opt.ump[nextUmp].first <= std::chrono::duration<double>(std::chrono::steady_clock::now() - runStart)
+                                              .count())
+      {
+        // A host that speaks MIDI 2 has one generic container for UMP, the kDataEvent;
+        // iPlug 2 turns it into ProcessSysEx, which VoLum has no use for - the answer
+        // to expect is a clean drop, and what must never happen is a crash or a
+        // corrupted block, well-formed packet or not (issue #20).
+        Steinberg::Vst::Event ev;
+        ev = Steinberg::Vst::Event{};
+        ev.busIndex = 0;
+        ev.sampleOffset = 0;
+        ev.type = Steinberg::Vst::Event::kDataEvent;
+        ev.data.type = Steinberg::Vst::DataEvent::kMidiSysEx;
+        ev.data.bytes = opt.ump[nextUmp].second.data();
+        ev.data.size = static_cast<Steinberg::uint32>(opt.ump[nextUmp].second.size());
+        midiEvents.addEvent(ev);
+        printf("[ump] %zu octets (type 0x%X) remis au module en evenement kDataEvent\n",
+               opt.ump[nextUmp].second.size(), opt.ump[nextUmp].second[0] >> 4);
+        ++nextUmp;
       }
 
       const Steinberg::tresult r = plugin.processor->process(data);

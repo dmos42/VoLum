@@ -397,17 +397,33 @@ jobs:
         # list), the plug-in decodes it to a recall and answers in its diagnostic
         # log once the idle timer runs it - either "recall slot=" or "has no
         # playable Sound; ignored", both of which prove the path was walked.
+        #
+        # The same run sends UMP (issue #20): a well-formed 32-bit packet carrying
+        # the same CC #102 - iPlug 2 does not translate UMP, so the expected answer
+        # is a clean drop - and a truncated 128-bit packet, which must never crash
+        # or corrupt the block. The MIDI 1 CC in the middle proves the module was
+        # alive and answering all along; the [ump] lines are the probe's own record
+        # of what was handed over, and the log tail shows the module's side.
         run: |
           xdg="$(mktemp -d)"
           export XDG_CONFIG_HOME="$xdg"
           out="$(xvfb-run -a ./build/linux/volum-vst3-probe \
             build/linux/VoLum.vst3/Contents/x86_64-linux/VoLum.vst3.so \
-            --ui --seconds 1 --uiseconds 4 --midi 0.5:B0:66:07 2>&1)"
+            --ui --seconds 1 --uiseconds 4 --midi 0.5:B0:66:07 \
+            --ump 0.2:20:B0:66:07 --ump 0.8:40:81:70:70:60:20:00:00 2>&1)"
           code=$?
           printf '%s\n' "$out"
           [ "$code" -eq 0 ] || exit "$code"
+          printf '%s\n' "$out" | grep -c '\[ump\]' | grep -qx 2 \
+            || { echo "les paquets UMP n ont pas tous ete remis"; exit 1; }
+          printf '%s\n' "$out" | grep -q 'erreurs=0' \
+            || { echo "un paquet UMP a corrompu le traitement"; exit 1; }
+          printf '%s\n' "$out" | grep -q 'verdict : sortie sonore' \
+            || { echo "un paquet UMP a coupe le son"; exit 1; }
           grep -q '\[midi\]' "$xdg/VoLum/volum.log" \
             || { echo "le plug-in n'a rien repondu au recall CC 102 : chemin MIDI casse"; exit 1; }
+          echo "--- journal du module apres MIDI 1 + UMP ---"
+          tail -5 "$xdg/VoLum/volum.log"
         shell: bash
 
       - name: Run the live host over a file
@@ -647,4 +663,26 @@ jobs:
           printf '%s\n' "$out"
           [ "$code" -eq 0 ] || exit "$code"
           printf '%s\n' "$out" | grep -q 'restauration conforme'
+        shell: bash
+
+      - name: UMP packets through the module, under the sanitizers
+        # Issue #20 under ASan+UBSan: the kDataEvent path a MIDI 2 host uses goes
+        # straight into ProcessSysEx, which VoLum does not implement - a dangling or
+        # oversized read there would only ever show here. A well-formed 32-bit packet
+        # and a truncated 128-bit one ride the same run; the answer must be a clean
+        # drop, and the audio verdict must not move.
+        env:
+          ASAN_OPTIONS: detect_leaks=0:halt_on_error=1
+        run: |
+          code=0
+          out="$(build/linux-asan/volum-vst3-probe \
+            build/linux-asan/VoLum.vst3/Contents/x86_64-linux/VoLum.vst3.so \
+            --seconds 1 --ump 0.3:20:B0:66:07 --ump 0.4:40:81:70:70:60:20:00:00 2>&1)" || code=$?
+          printf '%s\n' "$out"
+          [ "$code" -eq 0 ] || exit "$code"
+          printf '%s\n' "$out" | grep -c '\[ump\]' | grep -qx 2 \
+            || { echo "les paquets UMP n ont pas tous ete remis"; exit 1; }
+          printf '%s\n' "$out" | grep -q 'erreurs=0' \
+            || { echo "un paquet UMP a corrompu le traitement"; exit 1; }
+          printf '%s\n' "$out" | grep -q 'verdict : sortie sonore'
         shell: bash

@@ -500,6 +500,14 @@ Two more modes prove what one instance cannot (issue #19):
   (component and controller `getState`), change the parameter, `setState` on the host's
   thread, and require the saved value back.
 
+MIDI 2 has its own flag too: `--ump SEC:HEX:HEX` hands the module a UMP packet as the
+kDataEvent a host that speaks MIDI 2 uses (issue #20). Nothing in iPlug 2's MIDI-in path
+translates UMP today, so the documented answer is a clean drop - what the option exists to
+prove is that a well-formed packet and a truncated one (a sloppy host's 8 bytes of a
+128-bit note-on) both come back out the other side with the audio untouched, never a crash
+and never a corrupted block; the CI run pairs them with a MIDI 1 CC #102 so the module's
+liveness is asserted in the same breath, and the same pair runs under the sanitizers.
+
 The editor's idle callbacks ride one timer whose thread measures what every tick costs
 the UI thread (issue #21): when the p99 of the last 128 ticks exceeds the whole period,
 queueing another tick would only grow a backlog the UI thread can never drain, so the
