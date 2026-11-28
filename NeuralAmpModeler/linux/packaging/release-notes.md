@@ -1,21 +1,23 @@
-<!-- Le texte de cette page (https://github.com/dmos42/VoLum/releases/tag/v1.3.1-linux.9) .
+<!-- Le texte de cette page (https://github.com/dmos42/VoLum/releases/tag/v1.3.1-linux.10) .
      Le job `Linux AppImage` (.github/workflows/linux-appimage.yml) cree la page a partir de
      ce fichier quand un tag `v*-linux*` n'a pas encore de release, puis y depose les fichiers
      qu'il vient de construire : pousser un tag suffit, et texte et artifacts viennent du meme
      commit. Pour corriger la page sans pousser un nouveau tag :
-       gh release edit v1.3.1-linux.9 --repo dmos42/VoLum --notes-file \
+       gh release edit v1.3.1-linux.10 --repo dmos42/VoLum --notes-file \
            NeuralAmpModeler/linux/packaging/release-notes.md
      Les nombres cites viennent de test/meter-motion-test.bash, du probe, et du job lui-meme. -->
 
 VoLum 1.3.1 for Linux, x86_64: the VST3 a DAW loads, the LV2 and CLAP the other hosts load,
 and a stand-alone that needs no DAW at all.
-Same amp as [v1.3.1-linux.8](https://github.com/dmos42/VoLum/releases/tag/v1.3.1-linux.8) —
-same 249 bundled captures, no audio path changed since — and what this one adds is the piece
-a DAW session cannot do without: **the LV2 and CLAP wrappers save and restore state now**, so
-a session reload brings back the rig, the knobs and the bypass exactly as they were saved —
-the same bytes a VST3 host writes, proven by a save/destroy/reload/render round-trip in CI.
-The arch assumptions flagged in the code review are fixed too, and the small tool-layer
-robustness gaps. Details under "The wrappers save and restore state now" below.
+Same amp as [v1.3.1-linux.9](https://github.com/dmos42/VoLum/releases/tag/v1.3.1-linux.9) —
+same 249 bundled captures, no audio path changed since — and what this one adds is the cheap
+half of the Wayland question: **the editor is drawn at the desktop's own scale now**, so a
+125 %/150 % desktop gets text and knobs at the size they were drawn for instead of a stretched
+100 % render — the scale read once at window open from XSETTINGS, the rule GDK uses, proven
+in CI by a back buffer that is exactly 1.5× the 100 % render's dimensions. The idle timer
+now spends only what the audio period can afford, gated on the p99 of what its ticks cost,
+and the sanitizer job is clean from the first note-on. Details under "The editor is drawn at
+the desktop's scale" below.
 
 ## What is on this page, and who made it
 
@@ -154,6 +156,43 @@ The review's remaining findings are fixed here too:
   a dropped MIDI event is counted instead of vanishing, the app's config file reads lines of
   any length, and the meter's channel-0-only scope and the ALSA frame contract are written
   down where the next reader will see them.
+
+## The editor is drawn at the desktop's scale (fractional scaling, XWayland)
+
+Until this release the editor built its window at 96 dpi on every desktop and let the
+compositor stretch the surface — the blur on a 125 %/150 % Wayland desktop, where the X
+server scales the picture rather than the plug-in rendering it at the size asked for. The
+X11 backend now reads the desktop's scale once at window open — XSETTINGS' `Xft.dpi` on the
+root window, the rule GDK uses, with `Xft.dpi` in the X resources as fallback — and renders
+at it ([#16](https://github.com/dmos42/VoLum/issues/16)): mouse mapping, `PixelWidth`/
+`PixelHeight` and the embedded-host resize path already flow from that one value.
+`VOLUM_SCREEN_SCALE` overrides the detection, which is how CI stands in for a 150 % desktop:
+the job asserts the back buffer at 1.5× is exactly 1.5× the 100 % render's dimensions, and
+that the in-app message box still answers at that scale. The XSETTINGS parser is a pure
+function, unit-tested without a display by `volum-xsettings-check` (16 cases: byte order,
+padding, truncation, a dpi that arrives as string). One documented limitation: the scale is
+read at open time, so a desktop whose scaling changes needs the editor reopened.
+
+## What this release fixed in the iPlug 2 fork
+
+- **The idle timer spends only what the period can afford**
+  ([#21](https://github.com/dmos42/VoLum/issues/21), fork `d5511da7e`): each tick's cost is
+  measured, and new ticks are held while the p99 of the recent window exceeds the whole
+  period, with a probe tick every eight skips so the load is re-measured instead of latched —
+  the idea worth taking from upstream, ported as a scheduling policy to this fork's own timer
+  rather than copied. CI runs the gate both ways: with a 60 ms injected tick cost it must
+  hold and re-probe without touching the audio path (same block count, same verdict), and an
+  unloaded editor must never skip.
+- **The sanitizer job is clean from the first note-on.** A zero-latency delay line left
+  `NChanDelay`'s `ClearBuffer()` calling `memset` on a null buffer with a zero size — no byte
+  written, but flagged by UBSan on every plug-in load that has no latency to compensate. The
+  call is guarded now (fork `ed829af1e`).
+- **The probe drives what a real session does**
+  ([#19](https://github.com/dmos42/VoLum/issues/19),
+  [#20](https://github.com/dmos42/VoLum/issues/20)): two VoLum instances in one process over
+  the shared module, a preset recalled through the host-side state gate, and MIDI 2 UMP
+  packets — well-formed or truncated — handed over as the data events a MIDI 2 host sends,
+  with the answer asserted to be at worst a clean drop, never a crash or a corrupted block.
 
 ## If an AppImage is not the shape you want
 
@@ -350,7 +389,9 @@ installed stand-alone needs that refresh too.
 
 Each of these is an issue on this repository, and nothing above claims them:
 
-- Native Wayland: the editor is X11, and runs through XWayland on a Wayland desktop.
+- Native Wayland: the editor is X11, and runs through XWayland on a Wayland desktop. The
+  cheap half of the question — the fractional-scale blur — is drawn at the desktop's scale
+  now; what is left is the native backend itself.
   [#12](https://github.com/dmos42/VoLum/issues/12)
 - Nothing is signed. The AppStream half of that older bullet is done above; whether to sign at
   all, with what key and where that key lives, is the owner's call.
