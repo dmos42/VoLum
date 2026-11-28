@@ -307,6 +307,49 @@ jobs:
             || { echo "la boite de message ne repond plus a l'echelle 1,5"; exit 1; }
         shell: bash
 
+      - name: Two VoLum instances in one process
+        # A DAW session holds two or three VoLum instances over the same dlopen()ed
+        # module (issue #19): each keeps its own parameters, both editors run side by
+        # side and survive each other's close, both play sound, and the teardown order
+        # (editor A, editor B, instance B, instance A) leaves the process clean.
+        run: |
+          set -o pipefail
+          xvfb-run -a -s "-screen 0 1920x1080x24" \
+            ./build/linux/volum-vst3-probe \
+            build/linux/VoLum.vst3/Contents/x86_64-linux/VoLum.vst3.so \
+            --two-instances --ui --seconds 1 --uiseconds 5 \
+            --param 0:0.9 --param2 0:0.1 \
+            --out-file /tmp/ci-two-a.wav --out-file2 /tmp/ci-two-b.wav \
+            --resize 1:900x700 --resize2 2:640x480 \
+            --midi 0.5:B0:66:00 --midi2 0.5:B0:66:01 | tee /tmp/ci-two.log
+          grep -q 'chaque instance garde ses propres parametres' /tmp/ci-two.log
+          grep -q 'les deux instances sortent du son' /tmp/ci-two.log
+          grep -q "l'editeur B survit a la fermeture de l'editeur A" /tmp/ci-two.log
+          grep -q 'deux instances, une seule decharge, sortie propre' /tmp/ci-two.log
+        shell: bash
+
+      - name: A host restore restores the saved state
+        # The sequence a preset recall runs against the restore gate (issue #19): set a
+        # parameter, save the state the way a host does (component and controller),
+        # change the parameter, setState on the host's thread - the thread the
+        # HostRestoreDelegate gate guards for - and require the saved value back. The
+        # plug-in's [state] lines prove UnserializeState walked; the sanitizer job runs
+        # this same sequence with ASan+UBSan watching.
+        run: |
+          xdg="$(mktemp -d)"
+          export XDG_CONFIG_HOME="$xdg"
+          out="$(./build/linux/volum-vst3-probe \
+            build/linux/VoLum.vst3/Contents/x86_64-linux/VoLum.vst3.so \
+            --preset-recall --param 0:0.25 2>&1)"
+          code=$?
+          printf '%s\n' "$out"
+          [ "$code" -eq 0 ] || exit "$code"
+          printf '%s\n' "$out" | grep -q 'restauration conforme' \
+            || { echo 'la restauration n a pas remis la valeur sauvegardee'; exit 1; }
+          grep -q '\[state\]' "$xdg/VoLum/volum.log" \
+            || { echo 'UnserializeState n a rien ecrit dans le journal'; exit 1; }
+        shell: bash
+
       - name: Check the plug-in reacts to MIDI
         # The recall path end to end (issue #11): a controller sends CC #102, the
         # probe hands it to the plug-in the way a DAW would (the block's event
@@ -538,4 +581,29 @@ jobs:
           out="$(NeuralAmpModeler/linux/test/rig-import-test.bash build/linux-asan 2>&1)" || code=$?
           printf '%s\n' "$out"
           [ "$code" -eq 0 ] || exit "$code"
+        shell: bash
+
+      - name: Two instances and a host restore, under the sanitizers
+        # The two-instance lifecycle and the preset-recall sequence are the paths where
+        # a static-lifetime bug would show (issue #19): both editors share one
+        # dlopen()ed module, and the restore runs on the host's thread through the gate.
+        env:
+          ASAN_OPTIONS: detect_leaks=0:halt_on_error=1
+        run: |
+          code=0
+          out="$(xvfb-run -a -s "-screen 0 1920x1080x24" \
+            build/linux-asan/volum-vst3-probe \
+            build/linux-asan/VoLum.vst3/Contents/x86_64-linux/VoLum.vst3.so \
+            --two-instances --ui-only --ui --uiseconds 4 \
+            --param 0:0.9 --param2 0:0.1 \
+            --resize 1:900x700 --resize2 2:1x1 2>&1)" || code=$?
+          printf '%s\n' "$out"
+          [ "$code" -eq 0 ] || exit "$code"
+          code=0
+          out="$(build/linux-asan/volum-vst3-probe \
+            build/linux-asan/VoLum.vst3/Contents/x86_64-linux/VoLum.vst3.so \
+            --preset-recall --param 0:0.25 2>&1)" || code=$?
+          printf '%s\n' "$out"
+          [ "$code" -eq 0 ] || exit "$code"
+          printf '%s\n' "$out" | grep -q 'restauration conforme'
         shell: bash

@@ -74,21 +74,55 @@ jobs:
           done
           if [ "$hit" -ne 1 ]; then
             echo "12 iterations sans echec"
-            exit 0
+          else
+            echo "=== reprise sous gdb ==="
+            caught=0
+            for r in 1 2 3 4 5 6; do
+              echo "--- essai gdb $r ---"
+              code=0
+              out="$(VOLUM_PROBE_WRAP=/tmp/gdbwrap NeuralAmpModeler/linux/test/rig-import-test.bash build/linux 2>&1)" || code=$?
+              printf '%s\n' "$out" | tail -160
+              if printf '%s\n' "$out" | grep -q '=== STACKS ==='; then
+                caught=1
+                break
+              fi
+              [ "$code" -eq 0 ] || break
+            done
+            [ "$caught" -eq 1 ] || echo "pas de pile sous gdb"
+            exit "$code"
           fi
-          echo "=== reprise sous gdb ==="
-          caught=0
-          for r in 1 2 3 4 5 6; do
-            echo "--- essai gdb $r ---"
+
+          # Issue #19's acceptance: the two-instance mode, the path where one instance's
+          # teardown could corrupt shared statics for the other, looped as hard as the
+          # import test is.
+          echo "=== 12 x deux instances ==="
+          hit2=0
+          for i in $(seq 1 12); do
+            echo "=== iteration $i (deux instances) ==="
             code=0
-            out="$(VOLUM_PROBE_WRAP=/tmp/gdbwrap NeuralAmpModeler/linux/test/rig-import-test.bash build/linux 2>&1)" || code=$?
-            printf '%s\n' "$out" | tail -160
-            if printf '%s\n' "$out" | grep -q '=== STACKS ==='; then
-              caught=1
+            out="$(xvfb-run -a -s "-screen 0 1920x1080x24" \
+              build/linux/volum-vst3-probe \
+              build/linux/VoLum.vst3/Contents/x86_64-linux/VoLum.vst3.so \
+              --two-instances --ui --seconds 1 --uiseconds 4 \
+              --param 0:0.9 --param2 0:0.1 \
+              --resize 1:900x700 --resize2 2:1x1 2>&1)" || code=$?
+            printf '%s\n' "$out" | tail -12
+            if [ "$code" -ne 0 ]; then
+              echo "echec a l'iteration $i (deux instances)"
+              printf '%s\n' "$out" | tail -60
+              hit2=1
               break
             fi
-            [ "$code" -eq 0 ] || break
           done
-          [ "$caught" -eq 1 ] || echo "pas de pile sous gdb"
-          exit "$code"
+          if [ "$hit2" -eq 1 ]; then
+            echo "=== reprise sous gdb (deux instances) ==="
+            code=0
+            out="$(VOLUM_PROBE_WRAP=/tmp/gdbwrap xvfb-run -a -s "-screen 0 1920x1080x24" \
+              build/linux/volum-vst3-probe \
+              build/linux/VoLum.vst3/Contents/x86_64-linux/VoLum.vst3.so \
+              --two-instances --ui --seconds 1 --uiseconds 4 \
+              --param 0:0.9 --param2 0:0.1 \
+              --resize 1:900x700 --resize2 2:1x1 2>&1)" || code=$?
+            printf '%s\n' "$out" | tail -160
+          fi
         shell: bash

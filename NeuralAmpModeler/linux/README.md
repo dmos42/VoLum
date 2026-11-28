@@ -488,6 +488,18 @@ Other flags: `--seconds N`, `--rate R`, `--param IDX:VAL` (normalized), `--ui-on
 `--resize SEC:WxH` (repeatable). Exit code 0 means the module loaded, processed without a
 crash and, with `--ui`, that the editor opened and closed cleanly.
 
+Two more modes prove what one instance cannot (issue #19):
+
+- `--two-instances` loads the module once and instantiates it twice — the situation every
+  DAW session with a clean, a crunch and a lead VoLum is in. The `2`-suffixed flags
+  (`--param2`, `--resize2`, `--click2`, `--midi2`, `--out-file2`) address the second
+  instance; each keeps its own parameters, both editors run side by side and survive each
+  other's close, and the teardown walks editor A, editor B, instance B, instance A.
+- `--preset-recall` plays a host's preset save/restore against the restore gate
+  (`VoLumHostRestoreGate.h`): set a parameter, save the state the way a DAW does
+  (component and controller `getState`), change the parameter, `setState` on the host's
+  thread, and require the saved value back.
+
 `--resize` exists because a crash was invisible without it. A DAW sizes the editor inside its
 own container, so the plug-in only ever sees a ConfigureNotify for a window whose size it does
 not own; Carla took a SIGSEGV on the first such size, in `IGraphicsNanoVG::EndFrame()` reading
