@@ -679,6 +679,25 @@ up should pick one backend and move the missing pieces across, not grow a third 
 stage list (dialogs, standalone, packaging, e2e, MIDI, xrun, callback budget) is a better
 map of the remaining work than the list above.
 
+### Tracking upstream releases (issue #22)
+
+This port deliberately does not touch the audio code, and every release note says so with
+its "same amp as" line — a promise that only holds if upstream's releases are merged as
+they land. `.github/workflows/upstream-release-watch.yml` keeps the score: once a week and
+on demand it asks the API where `volum/linux-port` stands against upstream's latest release
+tag (a compare, no clone and no fork-side tags needed), and when the tag is not an ancestor
+of the branch it opens one `upstream-release` issue carrying the merge procedure. The
+procedure itself is the same for every release: merge the tag into `volum/linux-port` (the
+fork's changes live in `NeuralAmpModeler/linux/`, `packaging/`, `test/` and the iPlug 2
+fork, none of which upstream's audio work touches, so a merge conflict means the fork has
+drifted into audio code and must be re-read before it goes anywhere), push and let CI
+referee — `volum-wrapper-check`'s byte equality and the WAV comparison fail if the sound
+moved — then cut a `v<version>-linux.*` tag carrying the upstream number and write the
+matching "same amp as" line in the release notes. Verified as of this writing: upstream
+v1.3.1 (2026-10-18) is merged; `volum/linux-port` is 97 commits ahead of its tag, 0 behind.
+The convergence condition from #5 stands: if upstream ships Linux themselves, this port's
+pieces go upstream instead of a second port living on.
+
 ## Layout of the port
 
 ```
