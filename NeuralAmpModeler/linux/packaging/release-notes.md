@@ -1,23 +1,21 @@
-<!-- Le texte de cette page (https://github.com/dmos42/VoLum/releases/tag/v1.3.1-linux.10) .
+<!-- Le texte de cette page (https://github.com/dmos42/VoLum/releases/tag/v1.3.1-linux.11) .
      Le job `Linux AppImage` (.github/workflows/linux-appimage.yml) cree la page a partir de
      ce fichier quand un tag `v*-linux*` n'a pas encore de release, puis y depose les fichiers
      qu'il vient de construire : pousser un tag suffit, et texte et artifacts viennent du meme
      commit. Pour corriger la page sans pousser un nouveau tag :
-       gh release edit v1.3.1-linux.10 --repo dmos42/VoLum --notes-file \
+       gh release edit v1.3.1-linux.11 --repo dmos42/VoLum --notes-file \
            NeuralAmpModeler/linux/packaging/release-notes.md
      Les nombres cites viennent de test/meter-motion-test.bash, du probe, et du job lui-meme. -->
 
 VoLum 1.3.1 for Linux, x86_64: the VST3 a DAW loads, the LV2 and CLAP the other hosts load,
 and a stand-alone that needs no DAW at all.
-Same amp as [v1.3.1-linux.9](https://github.com/dmos42/VoLum/releases/tag/v1.3.1-linux.9) —
-same 249 bundled captures, no audio path changed since — and what this one adds is the cheap
-half of the Wayland question: **the editor is drawn at the desktop's own scale now**, so a
-125 %/150 % desktop gets text and knobs at the size they were drawn for instead of a stretched
-100 % render — the scale read once at window open from XSETTINGS, the rule GDK uses, proven
-in CI by a back buffer that is exactly 1.5× the 100 % render's dimensions. The idle timer
-now spends only what the audio period can afford, gated on the p99 of what its ticks cost,
-and the sanitizer job is clean from the first note-on. Details under "The editor is drawn at
-the desktop's scale" below.
+Same amp as [v1.3.1-linux.10](https://github.com/dmos42/VoLum/releases/tag/v1.3.1-linux.10) —
+same 249 bundled captures, no audio path changed since — and what this one adds is the
+expensive half of the Wayland question: **the stand-alone's window is a native Wayland
+surface now**, xdg-shell and EGL spoken by the plug-in itself, fractional scaling announced
+by the compositor live — no XWayland, no XSETTINGS snapshot. The 150 % back buffer that the
+last release proved 1.5× through XSETTINGS is 1.5× again here, this time because weston said
+so. Details under "The stand-alone's window is native Wayland now" below.
 
 ## What is on this page, and who made it
 
@@ -172,6 +170,32 @@ that the in-app message box still answers at that scale. The XSETTINGS parser is
 function, unit-tested without a display by `volum-xsettings-check` (16 cases: byte order,
 padding, truncation, a dpi that arrives as string). One documented limitation: the scale is
 read at open time, so a desktop whose scaling changes needs the editor reopened.
+
+## The stand-alone's window is native Wayland now
+
+The last Wayland piece ([#12](https://github.com/dmos42/VoLum/issues/12)): on a Wayland
+session, an editor opened with no parent — the stand-alone's window, the only kind this
+port opens by itself — is a Wayland surface the plug-in drives itself, not an X11 window
+translated through XWayland. It speaks `xdg-shell` (toplevel, server-side decorations asked
+from the compositor), renders through EGL the same OpenGL 2.1 context NanoVG drew with under
+GLX, takes its keymap from xkbcommon, its cursors from the desktop's cursor theme, and its
+clipboard from the selection protocol. Fractional scaling comes straight from the
+compositor — `fractional-scale-v1` where it exists, `set_buffer_scale` where it does not —
+and it follows a desktop whose scaling changes without reopening the window, which the X11
+path's read-once-at-open cannot do.
+
+A plug-in window inside a DAW is whatever container the host hands it, and every Linux host
+so far hands an X11 one: hosts keep the X11/XEMBED path exactly as it was, and the two
+backends share one `IGraphics` underneath. When the Wayland attempt cannot open — a bare
+X11 session, a compositor that refuses — the plug-in falls back to X11/XWayland, because no
+window at all is worse than a translated one; `VOLUM_BACKEND=wayland` or `x11` forces the
+choice for tests. The module now exports `IPlugLinuxEditorWindowIsOpen()`, the hook a
+parentless host reads instead of the DestroyNotify an X11 host watches, so the stand-alone
+still stops the way it should when you close the window.
+
+The proof is a CI step that runs the stand-alone under a headless weston: the editor renders
+natively (captures non-blank at the requested size), the 150 % desktop keeps a back buffer
+exactly 1.5× the 100 % one, and a compositor killed mid-run ends the host cleanly.
 
 ## What this release fixed in the iPlug 2 fork
 
@@ -389,10 +413,6 @@ installed stand-alone needs that refresh too.
 
 Each of these is an issue on this repository, and nothing above claims them:
 
-- Native Wayland: the editor is X11, and runs through XWayland on a Wayland desktop. The
-  cheap half of the question — the fractional-scale blur — is drawn at the desktop's scale
-  now; what is left is the native backend itself.
-  [#12](https://github.com/dmos42/VoLum/issues/12)
 - Nothing is signed. The AppStream half of that older bullet is done above; whether to sign at
   all, with what key and where that key lives, is the owner's call.
   [#14](https://github.com/dmos42/VoLum/issues/14) Until then the sums file on this page is the
