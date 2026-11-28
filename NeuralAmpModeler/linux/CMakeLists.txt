@@ -622,6 +622,23 @@ if(VOLUM_BUILD_MIDI_CHECK AND ALSA_FOUND)
 endif()
 
 # ---------------------------------------------------------------------------
+# volum-xsettings-check: the XSETTINGS parser the platform layer reads the
+# desktop's scale from (issue #16, HiDPI through XWayland), against
+# handcrafted blobs - no display, no X11 link, no plug-in.
+# ---------------------------------------------------------------------------
+
+add_executable(volum-xsettings-check
+  "${CMAKE_CURRENT_LIST_DIR}/tools/volum-xsettings-check.cpp"
+)
+
+target_include_directories(volum-xsettings-check PRIVATE
+  "${IPLUG2_ROOT}/IGraphics/Platforms")
+target_compile_features(volum-xsettings-check PRIVATE cxx_std_17)
+
+set_target_properties(volum-xsettings-check PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+
+# ---------------------------------------------------------------------------
 # The host formats beyond VST3 (issue #9): an LV2 module and a CLAP module,
 # both a format surface over the same engine (tools/wrapper-support.h), plus
 # the two tools that keep them honest - the TTL generator, which writes the

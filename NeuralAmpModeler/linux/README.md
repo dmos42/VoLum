@@ -593,12 +593,18 @@ Not implemented yet, each with a `TODO(linux)` at the site:
   [issue #9](https://github.com/dmos42/VoLum/issues/9).
 * The window is X11 (GLX). On a Wayland desktop it runs through XWayland, so a Wayland-only
   compositor works but the window is an X11 one: no client-side decorations, and window
-  tiling and scaling follow XWayland. A native platform layer on the same `IGraphics`
+  tiling follows XWayland. HiDPI and fractional scaling no longer do: the editor reads the
+  desktop's scale from XSETTINGS' `Xft.dpi` (the GDK rule; 96 dpi = 100 %, 144 = 150 %,
+  with `Xft.dpi` from X resources as the fallback) at window open and renders at that
+  scale, so the surface is drawn at the target size instead of stretched by the X server.
+  The scale is read once at open — changing a desktop's scaling needs the editor reopened.
+  `VOLUM_SCREEN_SCALE` overrides it for tests, and the parser behind it is checked by
+  `volum-xsettings-check`. A native platform layer on the same `IGraphics`
   interface is [issue #12](https://github.com/dmos42/VoLum/issues/12).
 * Menus and text entry are drawn in-app by iPlug 2 (`IPopupMenuControl`,
   `ITextEntryControl`), not by the toolkit.
-* Not covered: MIDI 2, multiple simultaneous instances tested under a real host, HiDPI
-  fractional scaling, ARM (`aarch64-linux` is wired up in `CMakeLists.txt` but never built) —
+* Not covered: MIDI 2, multiple simultaneous instances tested under a real host, ARM
+  (`aarch64-linux` is wired up in `CMakeLists.txt` but never built) —
   [issue #6](https://github.com/dmos42/VoLum/issues/6).
 * The package carries no signature: the AppImage, its `.zsync`, the VST3 zip and
   `SHA256SUMS.txt` are built and published by CI
