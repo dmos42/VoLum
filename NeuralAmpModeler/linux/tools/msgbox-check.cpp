@@ -172,6 +172,12 @@ int main()
 
   std::this_thread::sleep_for(kDrawSettle);
 
+  // GetMessageBoxButtonRect repond en coordonnees d'editeur ; le clic X11 part en
+  // pixels de fenetre, que GetMouseInfo divise par l'echelle totale - a l'echelle
+  // fractionnaire du bureau (issue #16), la meme presse arrive a un tiers du bouton
+  // si le rect part tel quel.
+  const float screenScale = g->GetTotalScale();
+
   // 1. OK : la demande ne repond pas inline, le gestionnaire non plus.
   std::optional<EMsgBoxResult> okAnswer;
   const EMsgBoxResult shown = g->ShowMessageBox("Le modele n'a pas pu etre charge.", "VoLum", kMB_OK,
@@ -190,12 +196,13 @@ int main()
     return 1;
   }
 
-  SendClick(dpy, window, static_cast<int>(kWindowWidth / 2), static_cast<int>(kWindowHeight / 2) - 40);
+  SendClick(dpy, window, static_cast<int>((kWindowWidth / 2) * screenScale),
+            static_cast<int>((kWindowHeight / 2 - 40) * screenScale));
   std::this_thread::sleep_for(kDrawSettle);
   Check(!okAnswer.has_value(), "une presse hors bouton ne ferme pas la boite");
 
   // 3. La presse sur OK repond par le gestionnaire.
-  SendClick(dpy, window, static_cast<int>(okRect.MW()), static_cast<int>(okRect.MH()));
+  SendClick(dpy, window, static_cast<int>(okRect.MW() * screenScale), static_cast<int>(okRect.MH() * screenScale));
   std::this_thread::sleep_for(kDrawSettle);
   Check(okAnswer.has_value() && *okAnswer == kOK, "le bouton OK repond kOK par le gestionnaire");
 
@@ -213,7 +220,7 @@ int main()
     return 1;
   }
 
-  SendClick(dpy, window, static_cast<int>(noRect.MW()), static_cast<int>(noRect.MH()));
+  SendClick(dpy, window, static_cast<int>(noRect.MW() * screenScale), static_cast<int>(noRect.MH() * screenScale));
   std::this_thread::sleep_for(kDrawSettle);
   Check(yesNoAnswer.has_value() && *yesNoAnswer == kNO, "le bouton No repond kNO");
 
@@ -229,7 +236,7 @@ int main()
     return 1;
   }
 
-  SendClick(dpy, window, static_cast<int>(yesRect2.MW()), static_cast<int>(yesRect2.MH()));
+  SendClick(dpy, window, static_cast<int>(yesRect2.MW() * screenScale), static_cast<int>(yesRect2.MH() * screenScale));
   std::this_thread::sleep_for(kDrawSettle);
   Check(yesAnswer.has_value() && *yesAnswer == kYES, "le bouton Yes repond kYES");
 

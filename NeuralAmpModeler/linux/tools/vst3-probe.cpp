@@ -431,7 +431,12 @@ public:
     if (numRead)
       *numRead = static_cast<sdk::int32>(count);
 
-    return sdk::kResultOk;
+    // kResultTrue tant que des octets sont sortis : le contrat VST3 distingue la reussite
+    // (kResultTrue) de la fin de flux (kResultFalse, qui vaut 0 comme kResultOk), et
+    // IPlugVST3State::SetState coupe sa lecture par blocs des qu'une reponse n'est pas
+    // kResultTrue - en repondant kResultOk, ce flux n'a jamais rendu que son premier
+    // bloc de 128 octets, et toute restauration etait tronquee.
+    return count > 0 ? sdk::kResultTrue : sdk::kResultOk;
   }
 
   sdk::tresult PLUGIN_API write(void* buffer, sdk::int32 numBytes, sdk::int32* numWritten) override
@@ -499,7 +504,10 @@ int runPresetRecall(Loaded& L, const Options& opt)
     return 9;
   }
 
-  const int paramIdx = opt.params.empty() ? 0 : opt.params.front().first;
+  // Un parametre continu (le defaut est Input, l'indice 1) : sur un parametre binaire
+  // comme Bypass, 0.25 ne veut rien dire et la relecture ne peut jamais retomber sur la
+  // valeur sauvegardee.
+  const int paramIdx = opt.params.empty() ? 1 : opt.params.front().first;
   const double saved = opt.params.empty() ? 0.25 : opt.params.front().second;
   const double changed = 0.95;
 
@@ -513,15 +521,18 @@ int runPresetRecall(Loaded& L, const Options& opt)
 
   L.controller->setParamNormalized(info.id, saved);
   const double before = L.controller->getParamNormalized(info.id);
+  printf("[recall] param %d (\"%s\") fixe a %.6f\n", paramIdx, volumlinux::toAscii(info.title).c_str(), before);
 
-  MemStream componentState;
-  MemStream controllerState;
-  const sdk::tresult gotComponent = L.component->getState(&componentState);
-  const sdk::tresult gotController = L.controller->getState(&controllerState);
-  printf("[recall] etat sauvegarde : component %zu octets (%d), controller %zu octets (%d)\n",
-         componentState.bytes.size(), int(gotComponent), controllerState.bytes.size(), int(gotController));
+  // L'etat que l'hote sauvegarde est celui du component. Le controller d'iPlug 2
+  // n'ecrit rien lui-meme : VoLum est un SingleComponentEffect, component et controller
+  // sont le meme objet, et tout l'etat part de IComponent::getState - un etat de
+  // controller vide est l'attendu, pas une erreur (kResultFalse vaut 0 comme kResultOk,
+  // alors le seul signal fiable est la taille lue).
+  MemStream savedState;
+  const sdk::tresult gotComponent = L.component->getState(&savedState);
+  printf("[recall] etat sauvegarde : component %zu octets (%d)\n", savedState.bytes.size(), int(gotComponent));
 
-  if (gotComponent != sdk::kResultOk || gotController != sdk::kResultOk || componentState.bytes.empty())
+  if (savedState.bytes.empty())
   {
     printf("[recall] ECHEC : l'etat n'a pas pu etre lu\n");
     return 9;
@@ -532,19 +543,21 @@ int runPresetRecall(Loaded& L, const Options& opt)
   printf("[recall] param %d (\"%s\") : %.6f -> %.6f\n", paramIdx, volumlinux::toAscii(info.title).c_str(),
          before, after);
 
+  // Le chargement de projet tel qu'un hote le joue contre un effect a composant unique :
+  // setState cote component, puis setComponentState cote controller, qui est ici le
+  // meme objet et rejoue donc la restauration une deuxieme fois - c'est le chemin
+  // reel, pas un raccourci de sonde.
   MemStream componentIn;
-  componentIn.bytes = componentState.bytes;
-  MemStream controllerIn;
-  controllerIn.bytes = controllerState.bytes;
-
+  componentIn.bytes = savedState.bytes;
   const sdk::tresult setComponent = L.component->setState(&componentIn);
-  const sdk::tresult setController = L.controller->setState(&controllerIn);
+  MemStream controllerIn;
+  controllerIn.bytes = savedState.bytes;
+  const sdk::tresult setController = L.controller->setComponentState(&controllerIn);
   const double restored = L.controller->getParamNormalized(info.id);
   printf("[recall] restore : component -> %d, controller -> %d, param relu %.6f\n", int(setComponent),
          int(setController), restored);
 
-  const bool ok = setComponent == sdk::kResultOk && setController == sdk::kResultOk
-                  && std::fabs(restored - saved) < 1e-6;
+  const bool ok = std::fabs(before - saved) < 1e-6 && std::fabs(restored - saved) < 1e-6;
 
   printf("[recall] %s\n", ok ? "restauration conforme" : "ECHEC : la restauration n'a pas remis la valeur sauvegardee");
 

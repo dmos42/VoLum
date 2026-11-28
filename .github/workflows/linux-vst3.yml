@@ -330,8 +330,10 @@ jobs:
 
       - name: A host restore restores the saved state
         # The sequence a preset recall runs against the restore gate (issue #19): set a
-        # parameter, save the state the way a host does (component and controller),
-        # change the parameter, setState on the host's thread - the thread the
+        # continuous parameter (index 1, Input - Bypass is binary and 0.25 would mean
+        # nothing), save the state the way a host does (the component's getState - the
+        # controller shares the same object and writes nothing itself), change the
+        # parameter, setState + setComponentState on the host's thread - the thread the
         # HostRestoreDelegate gate guards for - and require the saved value back. The
         # plug-in's [state] lines prove UnserializeState walked; the sanitizer job runs
         # this same sequence with ASan+UBSan watching.
@@ -340,7 +342,7 @@ jobs:
           export XDG_CONFIG_HOME="$xdg"
           out="$(./build/linux/volum-vst3-probe \
             build/linux/VoLum.vst3/Contents/x86_64-linux/VoLum.vst3.so \
-            --preset-recall --param 0:0.25 2>&1)"
+            --preset-recall --param 1:0.25 2>&1)"
           code=$?
           printf '%s\n' "$out"
           [ "$code" -eq 0 ] || exit "$code"
@@ -657,12 +659,15 @@ jobs:
           printf '%s\n' "$out"
           [ "$code" -eq 0 ] || exit "$code"
           code=0
-          out="$(build/linux-asan/volum-vst3-probe \
+          xdg="$(mktemp -d)"
+          out="$(env XDG_CONFIG_HOME="$xdg" build/linux-asan/volum-vst3-probe \
             build/linux-asan/VoLum.vst3/Contents/x86_64-linux/VoLum.vst3.so \
-            --preset-recall --param 0:0.25 2>&1)" || code=$?
+            --preset-recall --param 1:0.25 2>&1)" || code=$?
           printf '%s\n' "$out"
           [ "$code" -eq 0 ] || exit "$code"
           printf '%s\n' "$out" | grep -q 'restauration conforme'
+          grep -q '\[state\]' "$xdg/VoLum/volum.log" \
+            || { echo 'UnserializeState n a rien ecrit dans le journal'; exit 1; }
         shell: bash
 
       - name: UMP packets through the module, under the sanitizers
