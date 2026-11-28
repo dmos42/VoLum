@@ -43,9 +43,9 @@ Fedora 44 (what the port was developed on). Everything is in the repositories:
 
 ```bash
 sudo dnf install @development-tools cmake ninja-build clang \
-  alsa-lib-devel glib2-devel libX11-devel libglvnd-devel mesa-libGL-devel freetype-devel \
+  alsa-lib-devel glib2-devel libX11-devel libglvnd-devel mesa-libGL-devel mesa-libEGL-devel freetype-devel \
   xcb-util-devel xcb-util-image-devel xcb-util-wm-devel xcb-util-cursor-devel libXcursor-devel \
-  xorg-x11-server-Xvfb
+  wayland-devel libxkbcommon-devel weston xorg-x11-server-Xvfb
 ```
 
 | package | why |
@@ -59,12 +59,15 @@ sudo dnf install @development-tools cmake ninja-build clang \
 | `freetype-devel` | font loading through NanoVG |
 | `alsa-lib-devel` | needed by `volum-live` and `volum-app`, the hosts that open the capture and playback streams themselves; the plug-in never touches a device |
 | `glib2-devel` | D-Bus, which is how the plug-in asks the desktop for a file, a folder or a colour — without it the module builds with no dialogs at all |
+| `wayland-devel`, `libxkbcommon-devel`, `mesa-libEGL-devel` | the native Wayland editor (issue #12): xdg-shell, EGL, keymap; found at configure time, the build stays X11-only without them |
 | `xorg-x11-server-Xvfb` | headless X server, only for the probe harness and CI |
+| `weston` | headless Wayland compositor, only for the Wayland check and CI |
 
-Debian/Ubuntu names, for anyone who ports the CI later — not verified on a Debian box:
-`build-essential cmake ninja-build libx11-dev libgl1-mesa-dev libfreetype-dev
+Debian/Ubuntu names — what the CI installs:
+`build-essential cmake ninja-build libx11-dev libgl1-mesa-dev libegl1-mesa-dev libfreetype-dev
 libxcursor-dev libxcb-util-dev libxcb-image0-dev libxcb-icccm4-dev libxcb-cursor-dev
-libasound2-dev libglib2.0-dev libatomic1 xvfb`.
+libasound2-dev libglib2.0-dev libatomic1 xvfb libwayland-dev wayland-protocols
+libxkbcommon-dev weston`.
 
 `libatomic1` matters: two 64-bit atomics compile to `__atomic_store`/`__atomic_load` libcalls,
 and GCC below 14 does not add `-latomic` on its own. A shared library links fine with an
@@ -624,16 +627,18 @@ Not implemented yet, each with a `TODO(linux)` at the site:
   does not exist for Linux yet. Choosing between the two is [issue #5](https://github.com/dmos42/VoLum/issues/5).
   VST3 only — no AU (which is Apple-only), CLAP or LV2 for now; the wrappers on Linux are
   [issue #9](https://github.com/dmos42/VoLum/issues/9).
-* The window is X11 (GLX). On a Wayland desktop it runs through XWayland, so a Wayland-only
-  compositor works but the window is an X11 one: no client-side decorations, and window
-  tiling follows XWayland. HiDPI and fractional scaling no longer do: the editor reads the
-  desktop's scale from XSETTINGS' `Xft.dpi` (the GDK rule; 96 dpi = 100 %, 144 = 150 %,
-  with `Xft.dpi` from X resources as the fallback) at window open and renders at that
-  scale, so the surface is drawn at the target size instead of stretched by the X server.
-  The scale is read once at open — changing a desktop's scaling needs the editor reopened.
-  `VOLUM_SCREEN_SCALE` overrides it for tests, and the parser behind it is checked by
-  `volum-xsettings-check`. A native platform layer on the same `IGraphics`
-  interface is [issue #12](https://github.com/dmos42/VoLum/issues/12).
+* In a DAW the editor is still an X11 window (GLX) embedded through XEMBED, because a
+  plug-in window is whatever container the host hands it and every Linux host so far
+  hands an X11 one. The parentless editor — the stand-alone's window — is native since
+  issue #12: on a Wayland session it speaks `xdg-shell` and EGL itself (client-side
+  decorations asked from the compositor, fractional scaling through
+  `fractional-scale-v1`, `set_buffer_scale` as the fallback), and falls back to
+  X11/XWayland when the attempt fails, because no window at all is worse than a
+  translated one. `VOLUM_BACKEND=wayland` or `x11` forces the choice for tests; the
+  Wayland path is checked by CI on a headless weston (render, 150 % scaling, a
+  compositor that goes away mid-run). The X11 path keeps reading the desktop's scale
+  from XSETTINGS' `Xft.dpi` at window open (checked by `volum-xsettings-check`); on
+  Wayland the compositor says the scale itself, live.
 * Menus and text entry are drawn in-app by iPlug 2 (`IPopupMenuControl`,
   `ITextEntryControl`), not by the toolkit.
 * Not covered: MIDI 2, multiple simultaneous instances tested under a real host, ARM
@@ -721,6 +726,7 @@ NeuralAmpModeler/VoLumPaths.h           # __linux__ branches: rigs, settings, up
 NeuralAmpModeler/NeuralAmpModeler.cpp   # null-checks for tag lookups during createView()/attached()
 iPlug2 (branch volum/linux-port)
   IGraphics/Platforms/IGraphicsLinux.{h,cpp}   # 11 lines of \todo -> ~1600 lines of X11/GLX backend
+  IGraphics/Platforms/IGraphicsWayland.{h,cpp} # the native Wayland editor: xdg-shell + EGL, dispatched by IGraphicsLinux when there is no parent
   IGraphics/Platforms/IGraphicsLinuxPortal.{h,cpp}  # the dialogs: portal requests over D-Bus
   IGraphics/Drawing/IGraphicsNanoVG.{h,cpp}    # GL2 context plumbing the backend needs
   IGraphics/IGraphics_select.h, IGraphics_include_in_plug_{hdr,src}.h, IGraphicsPrivate.h

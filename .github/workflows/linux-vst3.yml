@@ -66,7 +66,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             ninja-build xvfb libx11-dev libgl1-mesa-dev libglu1-mesa-dev libatomic1 libasound2-dev \
             libglib2.0-dev dbus dbus-daemon dbus-bin python3-gi gir1.2-glib-2.0 desktop-file-utils \
-            appstream fonts-dejavu-core lv2-dev
+            appstream fonts-dejavu-core lv2-dev \
+            libwayland-dev wayland-protocols libegl1-mesa-dev libxkbcommon-dev weston
         shell: bash
 
       - name: Configure
@@ -305,6 +306,75 @@ jobs:
           [ "$code" -eq 0 ] || exit "$code"
           printf '%s\n' "$out" | grep -q 'boite de message conforme' \
             || { echo "la boite de message ne repond plus a l'echelle 1,5"; exit 1; }
+        shell: bash
+
+      - name: Run the editor natively on Wayland
+        # Issue #12 : sur une session Wayland, la fenetre de l'editeur sans parent - celle
+        # de l'autonome - n'est plus une fenetre X11 poussee dans XWayland : le plug-in
+        # parle xdg-shell et EGL lui-meme. weston headless tient lieu de session ; les
+        # captures de frames doivent sortir a la taille demandee, non noires, le rendu a
+        # 150% doit garder un back buffer 1,5x, et un compositeur qui meurt en plein run
+        # doit arreter l'hote proprement.
+        run: |
+          set -o pipefail
+          python3 - <<'PY'
+          import math, struct, wave
+          with wave.open('/tmp/ci-tone.wav', 'wb') as wav:
+              wav.setnchannels(2)
+              wav.setsampwidth(2)
+              wav.setframerate(48000)
+              frames = bytearray()
+              for i in range(48000 * 4):
+                  value = int(12000 * math.sin(2 * math.pi * 220 * i / 48000))
+                  frames += struct.pack('<hh', value, value)
+              wav.writeframes(bytes(frames))
+          PY
+          cap="$(mktemp -d)"
+          export XDG_RUNTIME_DIR="$(mktemp -d)"
+          chmod 700 "$XDG_RUNTIME_DIR"
+          weston --backend=headless-backend.so --renderer=gl --shell=kiosk-shell.so \
+            --socket=wayland-test --width=1280 --height=800 > /tmp/weston.log 2>&1 &
+          for i in $(seq 1 50); do [ -S "$XDG_RUNTIME_DIR/wayland-test" ] && break; sleep 0.1; done
+          [ -S "$XDG_RUNTIME_DIR/wayland-test" ] || { cat /tmp/weston.log; exit 1; }
+
+          WAYLAND_DISPLAY=wayland-test VOLUM_BACKEND=wayland VOLUM_LINUX_CAPTURE="$cap/base" \
+            LIBGL_ALWAYS_SOFTWARE=1 \
+            ./build/linux/volum-app \
+            --in-file /tmp/ci-tone.wav --out-file /tmp/wl-out.wav --seconds 3 2>&1 | tee /tmp/wl-run.log
+          grep -q 'verdict : sortie sonore' /tmp/wl-run.log \
+            || { echo "le module n'a pas tourne sur la session Wayland"; exit 1; }
+          grep -q 'fenetre native' /tmp/wl-run.log \
+            || { echo "l'editeur n'est pas passe par la voie Wayland native"; exit 1; }
+
+          WAYLAND_DISPLAY=wayland-test VOLUM_BACKEND=wayland VOLUM_LINUX_CAPTURE="$cap/scaled" \
+            VOLUM_SCREEN_SCALE=1.5 LIBGL_ALWAYS_SOFTWARE=1 \
+            ./build/linux/volum-app \
+            --in-file /tmp/ci-tone.wav --out-file /tmp/wl-out2.wav --seconds 3 2>&1 | tee /tmp/wl-run2.log
+          grep -q 'verdict : sortie sonore' /tmp/wl-run2.log || exit 1
+
+          read -r bw bh <<<"$(head -2 "$cap/base.1.ppm" | tail -1)"
+          read -r sw sh <<<"$(head -2 "$cap/scaled.1.ppm" | tail -1)"
+          echo "Wayland 100% : ${bw}x${bh} - 150% : ${sw}x${sh}"
+          printf '%s %s %s %s\n' "$bw" "$bh" "$sw" "$sh" | awk \
+            '{ if ($3 < $1*1.49 || $3 > $1*1.51 || $4 < $2*1.49 || $4 > $2*1.51) {
+                 print "le rendu Wayland a 150% nest pas 1,5x le rendu a 100%"; exit 1 } }'
+          for f in "$cap"/*.ppm; do
+            python3 - "$f" <<'PY'
+          import sys
+          data = open(sys.argv[1], 'rb').read()
+          pixels = data.split(b'\n', 3)[3]
+          step = max(1, len(pixels) // 20000)
+          lit = sum(1 for i in range(0, len(pixels) - 2, step)
+                    if pixels[i] > 8 or pixels[i + 1] > 8 or pixels[i + 2] > 8)
+          total = len(range(0, len(pixels) - 2, step))
+          if lit < total * 0.8:
+              sys.exit(f"{sys.argv[1]} : capture presque noire ({lit}/{total})")
+          PY
+          done
+
+          kill %1 2>/dev/null || true
+          wait %1 2>/dev/null || true
+          rm -rf "$cap" "$XDG_RUNTIME_DIR"
         shell: bash
 
       - name: Two VoLum instances in one process

@@ -74,6 +74,11 @@ find_package(ALSA)
 find_package(PkgConfig QUIET)
 if(PKG_CONFIG_FOUND)
   pkg_check_modules(VOLUM_GIO IMPORTED_TARGET gio-2.0)
+  # The native Wayland backend of the stand-alone (issue #12): an editor opened
+  # with no host container goes through xdg-shell + EGL instead of XWayland.
+  # Hosts keep X11/XEmbed. Optional like gio: without these packages the
+  # plug-in builds X11-only, as it has been.
+  pkg_check_modules(VOLUM_WAYLAND IMPORTED_TARGET wayland-client wayland-cursor wayland-egl egl xkbcommon)
 endif()
 if(NOT VOLUM_GIO_FOUND)
   message(WARNING
@@ -175,6 +180,16 @@ set(IGRAPHICS_SOURCES
 # has its runtime, while a build box only has it if the developer package is installed.
 if(VOLUM_GIO_FOUND)
   list(APPEND IGRAPHICS_SOURCES "${IPLUG2_ROOT}/IGraphics/Platforms/IGraphicsLinuxPortal.cpp")
+endif()
+
+if(VOLUM_WAYLAND_FOUND)
+  list(APPEND IGRAPHICS_SOURCES
+    "${IPLUG2_ROOT}/IGraphics/Platforms/IGraphicsWayland.cpp"
+    "${IPLUG2_ROOT}/IGraphics/Platforms/wayland/xdg-shell-protocol.c"
+    "${IPLUG2_ROOT}/IGraphics/Platforms/wayland/viewporter-protocol.c"
+    "${IPLUG2_ROOT}/IGraphics/Platforms/wayland/fractional-scale-unstable-v1-protocol.c"
+    "${IPLUG2_ROOT}/IGraphics/Platforms/wayland/xdg-decoration-unstable-v1-protocol.c"
+  )
 endif()
 
 set(VST3_SDK_SOURCES
@@ -295,6 +310,13 @@ target_link_libraries(volum-vst3 PRIVATE
 if(VOLUM_GIO_FOUND)
   target_compile_definitions(volum-vst3 PRIVATE VOLUM_HAVE_PORTAL=1)
   target_link_libraries(volum-vst3 PRIVATE PkgConfig::VOLUM_GIO)
+endif()
+
+# IGRAPHICS_LINUX_WAYLAND is what IGraphicsLinux looks at: with it a parentless
+# editor on a Wayland session opens natively (issue #12).
+if(VOLUM_WAYLAND_FOUND)
+  target_compile_definitions(volum-vst3 PRIVATE IGRAPHICS_LINUX_WAYLAND=1)
+  target_link_libraries(volum-vst3 PRIVATE PkgConfig::VOLUM_WAYLAND)
 endif()
 
 # ---------------------------------------------------------------------------
@@ -528,6 +550,11 @@ if(VOLUM_BUILD_MSGBOX_CHECK)
     target_link_libraries(volum-msgbox-check PRIVATE PkgConfig::VOLUM_GIO)
   endif()
 
+  if(VOLUM_WAYLAND_FOUND)
+    target_compile_definitions(volum-msgbox-check PRIVATE IGRAPHICS_LINUX_WAYLAND=1)
+    target_link_libraries(volum-msgbox-check PRIVATE PkgConfig::VOLUM_WAYLAND)
+  endif()
+
   set_target_properties(volum-msgbox-check PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 endif()
@@ -589,6 +616,11 @@ if(VOLUM_BUILD_PANEL_CHECK)
     target_compile_definitions(volum-panel-check PRIVATE VOLUM_HAVE_PORTAL=1)
     target_sources(volum-panel-check PRIVATE "${IPLUG2_ROOT}/IGraphics/Platforms/IGraphicsLinuxPortal.cpp")
     target_link_libraries(volum-panel-check PRIVATE PkgConfig::VOLUM_GIO)
+  endif()
+
+  if(VOLUM_WAYLAND_FOUND)
+    target_compile_definitions(volum-panel-check PRIVATE IGRAPHICS_LINUX_WAYLAND=1)
+    target_link_libraries(volum-panel-check PRIVATE PkgConfig::VOLUM_WAYLAND)
   endif()
 
   set_target_properties(volum-panel-check PROPERTIES

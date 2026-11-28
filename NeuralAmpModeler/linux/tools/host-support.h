@@ -772,6 +772,7 @@ public:
     if (!L.controller)
       return 1;
 
+    mLib = L.lib;
     mView = L.controller->createView(vst::ViewType::kEditor);
 
     if (!mView)
@@ -788,6 +789,40 @@ public:
 
     mView->setFrame(&L.frame);
 
+    // Issue #12 : sur une session Wayland, l'application autonome ne demande aucun
+    // conteneur - le xdg_toplevel du plug-in EST la fenetre que voit l'utilisateur,
+    // la couche graphique en decide nativement (et retombe sur XWayland si l'ouverture
+    // echoue). Le type "x11" reste le string que IPlugVST3_view verifie ; c'est le
+    // parent nul qui dit "pas d'XEmbed".
+    const char* backend = getenv("VOLUM_BACKEND");
+    mWayland = backend ? strcmp(backend, "wayland") == 0
+                       : getenv("WAYLAND_DISPLAY") != nullptr || getenv("WAYLAND_SOCKET") != nullptr;
+
+    if (mWayland)
+    {
+      printf("attached(nullptr, X11EmbedWindowID) [session Wayland -> fenetre native]\n");
+      const sdk::tresult attachResult = mView->attached(nullptr, sdk::kPlatformTypeX11EmbedWindowID);
+      printf("attached -> %d\n", int(attachResult));
+
+      // La vue repond kResultTrue sans garantir que la fenetre a reussi : le chemin
+      // Wayland peut echouer (session muette, repli X11 lui-meme sans serveur). Le
+      // hook du module dit la verite : tant qu'il ne signale pas la fenetre ouverte,
+      // il n'y en a pas, et l'hote continue sans, le comportement du chemin X11.
+      // OpenWindow attend deja jusqu'a 2 s cote plug-in, donc l'attente est courte
+      // quand tout va bien.
+      const auto openDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+
+      while (std::chrono::steady_clock::now() < openDeadline)
+      {
+        if (!closed())
+          return 0;
+
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      }
+
+      return 3;
+    }
+
     if (!mWindow.open(title, rect.right - rect.left > 0 ? rect.right - rect.left : 900,
                       rect.bottom - rect.top > 0 ? rect.bottom - rect.top : 600))
     {
@@ -803,12 +838,56 @@ public:
     return 0;
   }
 
-  bool pump(double seconds) { return mWindow.pump(seconds); }
-  void pumpEvents() { mWindow.pumpEvents(); }
-  bool closed() const { return mWindow.closed(); }
-  bool embedded() const { return mWindow.embedded(); }
-  bool resizeEmbedded(unsigned int width, unsigned int height) { return mWindow.resizeChild(width, height); }
-  bool clickEmbedded(int x, int y) { return mWindow.clickChild(x, y); }
+  bool pump(double seconds)
+  {
+    if (mWayland)
+    {
+      // Rien a pomper cote hote : le plug-in possede sa boucle Wayland, la fermeture
+      // arrive par le hook du module.
+      const auto end = std::chrono::steady_clock::now() + std::chrono::duration<double>(seconds);
+
+      while (std::chrono::steady_clock::now() < end)
+      {
+        if (closed())
+          return false;
+
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      }
+
+      return !closed();
+    }
+
+    return mWindow.pump(seconds);
+  }
+
+  void pumpEvents()
+  {
+    if (!mWayland)
+      mWindow.pumpEvents();
+  }
+
+  bool closed() const
+  {
+    if (mWayland)
+    {
+      // La fenetre est celle du plug-in : le module exporte ce que le chemin X11 lit
+      // dans DestroyNotify. Hook absent (module construit sans Wayland) = on ne saura
+      // jamais, autant dire fenetre encore ouverte.
+      if (!mWindowIsOpen)
+        mWindowIsOpen = reinterpret_cast<int (*)(void)>(dlsym(mLib, "IPlugLinuxEditorWindowIsOpen"));
+
+      return mWindowIsOpen ? mWindowIsOpen() == 0 : false;
+    }
+
+    return mWindow.closed();
+  }
+
+  bool embedded() const { return !mWayland && mWindow.embedded(); }
+  bool resizeEmbedded(unsigned int width, unsigned int height)
+  {
+    return !mWayland && mWindow.resizeChild(width, height);
+  }
+  bool clickEmbedded(int x, int y) { return !mWayland && mWindow.clickChild(x, y); }
 
   void sizeReport(int afterSeconds)
   {
@@ -826,7 +905,10 @@ public:
     if (mView)
     {
       mView->removed();
-      mWindow.close();
+
+      if (!mWayland)
+        mWindow.close();
+
       mView->release();
       mView = nullptr;
     }
@@ -835,6 +917,9 @@ public:
 private:
   sdk::IPlugView* mView = nullptr;
   HostWindow mWindow;
+  void* mLib = nullptr;                       // le module, pour dlsym() du hook
+  bool mWayland = false;
+  mutable int (*mWindowIsOpen)(void) = nullptr; // resolu au premier closed()
 };
 
 /** Tear everything down in the order the SDK wants. The processor and the

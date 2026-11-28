@@ -579,7 +579,7 @@ int runHost(const Options& opt, const char* windowTitle, const char* toolName)
       printf("  suite sans fenetre : %s\n", editorStatus == 1 ? "le plugin n'expose pas d'editeur"
                                             : editorStatus == 2
                                               ? "createView n'a rien donne"
-                                              : "pas de serveur X11 (DISPLAY) - relance depuis ta session");
+                                              : "pas de fenetre ouverte (ni serveur X11 ni session Wayland joignable)");
   }
 
   WavWriter writer;
