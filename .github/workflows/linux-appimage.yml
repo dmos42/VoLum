@@ -102,10 +102,15 @@ jobs:
         # the bare container this job now builds in. gcc 12, not the container's default
         # gcc 11: std::atomic<std::shared_ptr<T>> needs libstdc++ 12, and the GLIBCXX
         # 3.4.30 floor it stamps is the one the README promises.
+        # libwayland-dev and friends are what turn IGRAPHICS_LINUX_WAYLAND on in the CMake
+        # build: without them the packaged plug-in silently comes out X11-only, and on a
+        # Wayland session the editor then runs through XWayland with no close hook - the
+        # exact regression the packaged-image checks below now refuse to ship.
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
             build-essential cmake pkg-config ninja-build gcc-12 g++-12 xvfb libx11-dev libgl1-mesa-dev libglu1-mesa-dev libatomic1 libasound2-dev \
+            libwayland-dev wayland-protocols libegl1-mesa-dev libxkbcommon-dev \
             libglib2.0-dev lv2-dev squashfs-tools zsync appstream desktop-file-utils zip binutils curl gnupg file rpm cpio
           mkdir -p -m 755 /etc/apt/keyrings
           curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
@@ -191,6 +196,17 @@ jobs:
           rm -rf /tmp/pkgout && mkdir -p /tmp/pkgout
           (cd /tmp/pkgout && "$image" --appimage-extract >/dev/null)
           test -s /tmp/pkgout/squashfs-root/usr/VoLum.vst3/Contents/x86_64-linux/VoLum.vst3.so
+          # The backend the image carries is part of what it claims: on a Wayland session
+          # the packaged editor must open natively and answer the close button. The X11-only
+          # build shipped as v1.3.1-linux.12 had neither - the container was missing the
+          # wayland dev packages, and nothing here read the packaged plug-in back. Both
+          # markers below live in the Wayland backend source, so a build without it fails
+          # here instead of on a user's desktop.
+          plug=/tmp/pkgout/squashfs-root/usr/VoLum.vst3/Contents/x86_64-linux/VoLum.so
+          strings "$plug" | grep -q xdg_wm_base \
+            || { echo "le plug-in embarque n'a pas le backend Wayland natif"; exit 1; }
+          strings "$plug" | grep -q IPlugLinuxEditorWindowIsOpen \
+            || { echo "le plug-in embarque n'exporte pas le hook de fermeture"; exit 1; }
           test -s /tmp/pkgout/squashfs-root/usr/share/metainfo/com.github.guitarlum.VoLum.metainfo.xml
           test -s /tmp/pkgout/squashfs-root/usr/share/icons/hicolor/256x256/apps/com.github.guitarlum.VoLum.png
           desktop-file-validate /tmp/pkgout/squashfs-root/usr/share/applications/com.github.guitarlum.VoLum.desktop

@@ -379,15 +379,17 @@ jobs:
 
       - name: Follow a compositor-driven resize on Wayland
         # Quand le compositeur impose une taille (maximize, tuilage), l'editeur doit suivre :
-        # il convertit la taille proposee en changement de draw scale (le meme rapport que le
-        # grip de coin) au lieu de laisser le contenu a sa taille de design sur fond noir.
+        # le zoom devient le rapport de l'axe le moins etire (le meme que le grip de coin) et
+        # l'axe restant va dans la taille editeur, de sorte que le buffer committ est exactement
+        # la taille proposee - un buffer plus petit laisse la fenetre du compositeur autour,
+        # noire (le letterboxing vu sur KDE).
         # kiosk-shell preserve l'aspect des fenetres, desktop-shell maximise vraiment dans la
         # zone de travail - c'est lui qui declenche une configure qui change l'aspect. Le hook
         # VOLUM_WL_TEST_MAXIMIZE demande le maximize 3 s apres l'ouverture ; la capture d'avant
-        # (frame 20) et celle d'apres (frame 120) doivent différer, garder l'aspect de l'UI et
-        # rester non noires. L'hote consomme le fichier d'entree, pas --seconds : un ton de
-        # 12 s laisse au rendu logiciel du runner le temps d'atteindre la 120e frame dessinee
-        # apres le maximize de 3 s.
+        # (frame 20) et celle d'apres (frame 120) doivent différer, égaler la proposition du
+        # compositeur (a 2 px d'arrondi pres) et rester non noires. L'hote consomme le fichier
+        # d'entree, pas --seconds : un ton de 12 s laisse au rendu logiciel du runner le temps
+        # d'atteindre la 120e frame dessinee apres le maximize de 3 s.
         run: |
           set -o pipefail
           python3 - <<'PY'
@@ -436,10 +438,15 @@ jobs:
             cat /tmp/wl-max.log /tmp/weston-max.log
             exit 1
           fi
-          printf '%s %s %s %s\n' "$b1w" "$b1h" "$b3w" "$b3h" | awk \
-            '{ a1 = $1/$2; a3 = $3/$4
-               if (a3 < a1*0.98 || a3 > a1*1.02) {
-                 print "l aspect de l UI n est pas preserve par le resize du compositeur"; exit 1 } }'
+          # La proposition du compositeur est dans le journal ([resize] ToplevelResized W x H,
+          # dernier appel non nul). Le buffer committ doit lui etre egal a 2 px pres : c'est
+          # l'invariant qui empeche le fond noir sous KWin quand l'aspect differe de l'UI.
+          read -r pw ph <<<"$(grep 'ToplevelResized' /tmp/wl-max.log | awk '$3 > 0 && $5 > 0 { print $3, $5 }' | tail -1)"
+          [ -n "$pw" ] || { echo "aucune taille proposee par le compositeur dans le journal"; cat /tmp/wl-max.log; exit 1; }
+          echo "proposition du compositeur : ${pw}x${ph}"
+          printf '%s %s %s %s\n' "$pw" "$ph" "$b3w" "$b3h" | awk \
+            '{ if ($3 < $1-2 || $3 > $1+2 || $4 < $2-2 || $4 > $2+2) {
+                 print "le buffer ne correspond pas a la proposition du compositeur (" $1 "x" $2 " vs " $3 "x" $4 ")"; exit 1 } }'
           for f in "$cap"/max.*.ppm; do
             python3 - "$f" <<'PY'
           import sys

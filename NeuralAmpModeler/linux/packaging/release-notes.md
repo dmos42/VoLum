@@ -196,6 +196,14 @@ The proof is a CI step that runs the stand-alone under a headless weston: the ed
 natively (captures non-blank at the requested size), the 150 % desktop keeps a back buffer
 exactly 1.5× the 100 % one, and a compositor killed mid-run ends the host cleanly.
 
+One caveat the code could not carry alone: the Wayland backend lives behind a pkg-config
+check, and the container that packages the AppImage had none of its dev packages — so the
+v1.3.1-linux.11 and v1.3.1-linux.12 images, despite the code being in them, shipped a
+plug-in built X11-only. On a Wayland desktop those images ran through XWayland, with no
+native backend and no `IPlugLinuxEditorWindowIsOpen()` hook for a parentless host to read.
+The packaging container installs the wayland packages now, and its own checks read the
+packaged plug-in back and refuse an image whose editor is X11-only.
+
 ## The window follows the compositor's resize
 
 Enlarging the stand-alone's window from the compositor's side — the maximize button, a tiled
@@ -209,12 +217,14 @@ grip uses — becomes a draw scale change, on both backends: the Wayland topleve
 and the X11 WM's `ConfigureNotify` each turn "the window grew by 1.25" into "the UI draws at
 1.25× what it drew at", through the same frame-tick coalescing the grip drags go through, so
 a burst of configure events during an interactive title-bar drag applies one paced resize per
-frame (fork `6d4a0d1df`). On X11, where GLX draws into the window itself, the editor's size
-absorbs the aspect difference so the buffer lands at exactly the pixels the WM chose.
+frame (fork `6d4a0d1df`). On both backends the editor's size absorbs the aspect difference:
+the committed buffer lands at exactly the pixels the compositor proposed (fork `5048841f0`).
+That equality is what the screen shows — a buffer smaller than the window the compositor kept
+gets letterboxed in black, which is what KDE users saw at the first maximize.
 
 The proof is a CI step that maximizes the stand-alone under a headless weston desktop-shell —
 the compositor-driven resize no mouse can perform headlessly — and checks the back buffer
-followed (size changed, the UI's aspect preserved, captures non-blank).
+followed (size changed, equal to the compositor's proposal within 2 px, captures non-blank).
 
 ## What this release fixed in the iPlug 2 fork
 
