@@ -203,6 +203,11 @@ jobs:
           # markers below live in the Wayland backend source, so a build without it fails
           # here instead of on a user's desktop.
           plug=/tmp/pkgout/squashfs-root/usr/VoLum.vst3/Contents/x86_64-linux/VoLum.so
+          ls -la "$(dirname "$plug")"
+          for lib in wayland-client wayland-cursor wayland-egl xkbcommon; do
+            echo "NEEDED $lib : $(readelf -d "$plug" | grep -c "$lib")"
+          done
+          echo "xdg_wm_base : $(strings "$plug" | grep -c xdg_wm_base) - hook : $(strings "$plug" | grep -c IPlugLinuxEditorWindowIsOpen)"
           strings "$plug" | grep -q xdg_wm_base \
             || { echo "le plug-in embarque n'a pas le backend Wayland natif"; exit 1; }
           strings "$plug" | grep -q IPlugLinuxEditorWindowIsOpen \
