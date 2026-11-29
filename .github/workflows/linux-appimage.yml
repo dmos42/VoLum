@@ -208,9 +208,11 @@ jobs:
             echo "NEEDED $lib : $(readelf -d "$plug" | grep -c "$lib")"
           done
           echo "xdg_wm_base : $(strings "$plug" | grep -c xdg_wm_base) - hook : $(strings "$plug" | grep -c IPlugLinuxEditorWindowIsOpen)"
-          strings "$plug" | grep -q xdg_wm_base \
+          # grep -c, pas grep -q : sous pipefail, grep -q ferme le tube des la premiere
+          # correspondance et le SIGPIPE de strings fait echouer le pipeline a tort.
+          [ "$(strings "$plug" | grep -c xdg_wm_base)" -ge 1 ] \
             || { echo "le plug-in embarque n'a pas le backend Wayland natif"; exit 1; }
-          strings "$plug" | grep -q IPlugLinuxEditorWindowIsOpen \
+          [ "$(strings "$plug" | grep -c IPlugLinuxEditorWindowIsOpen)" -ge 1 ] \
             || { echo "le plug-in embarque n'exporte pas le hook de fermeture"; exit 1; }
           test -s /tmp/pkgout/squashfs-root/usr/share/metainfo/com.github.guitarlum.VoLum.metainfo.xml
           test -s /tmp/pkgout/squashfs-root/usr/share/icons/hicolor/256x256/apps/com.github.guitarlum.VoLum.png
