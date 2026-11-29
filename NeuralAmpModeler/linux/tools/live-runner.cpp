@@ -44,7 +44,10 @@ void onSignal(int)
  * unprioritized, and the terminal says so. */
 void PromoteAudioThread()
 {
-  const bool noisy = getenv("VOLUM_WL_TEST_HEARTBEAT") != nullptr;
+  // Same gate as the editor layer's [sched] line, so one test environment
+  // lights up the whole scheduling story.
+  const bool noisy = getenv("VOLUM_WL_TEST_HEARTBEAT") != nullptr || getenv("VOLUM_WL_TEST_RESIZE") != nullptr
+                     || getenv("VOLUM_WL_TEST_CLOSE") != nullptr;
   const int priorities[] = {88, 70, 50, 30, 10};
   struct sched_param param{};
 
