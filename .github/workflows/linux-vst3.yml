@@ -385,9 +385,23 @@ jobs:
         # zone de travail - c'est lui qui declenche une configure qui change l'aspect. Le hook
         # VOLUM_WL_TEST_MAXIMIZE demande le maximize 3 s apres l'ouverture ; la capture d'avant
         # (frame 20) et celle d'apres (frame 120) doivent différer, garder l'aspect de l'UI et
-        # rester non noires.
+        # rester non noires. L'hote consomme le fichier d'entree, pas --seconds : un ton de
+        # 12 s laisse au rendu logiciel du runner le temps d'atteindre la 120e frame dessinee
+        # apres le maximize de 3 s.
         run: |
           set -o pipefail
+          python3 - <<'PY'
+          import math, struct, wave
+          with wave.open('/tmp/ci-tone-long.wav', 'wb') as wav:
+              wav.setnchannels(2)
+              wav.setsampwidth(2)
+              wav.setframerate(48000)
+              frames = bytearray()
+              for i in range(48000 * 12):
+                  value = int(12000 * math.sin(2 * math.pi * 220 * i / 48000))
+                  frames += struct.pack('<hh', value, value)
+              wav.writeframes(bytes(frames))
+          PY
           cap="$(mktemp -d)"
           export XDG_RUNTIME_DIR="$(mktemp -d)"
           chmod 700 "$XDG_RUNTIME_DIR"
@@ -399,17 +413,28 @@ jobs:
           WAYLAND_DISPLAY=wayland-test VOLUM_BACKEND=wayland VOLUM_LINUX_CAPTURE="$cap/max" \
             VOLUM_WL_TEST_MAXIMIZE=3 LIBGL_ALWAYS_SOFTWARE=1 \
             ./build/linux/volum-app \
-            --in-file /tmp/ci-tone.wav --out-file /tmp/wl-out3.wav --seconds 20 2>&1 | tee /tmp/wl-max.log
+            --in-file /tmp/ci-tone-long.wav --out-file /tmp/wl-out3.wav --seconds 20 2>&1 | tee /tmp/wl-max.log
           grep -q 'verdict : sortie sonore' /tmp/wl-max.log \
-            || { echo "le module n'a pas tourne sur la session Wayland maximisee"; exit 1; }
+            || { echo "le module n'a pas tourne sur la session Wayland maximisee"; cat /tmp/weston-max.log; exit 1; }
           grep -q 'xdg_toplevel_set_maximized' /tmp/wl-max.log \
-            || { echo "le maximize n'a pas ete demande"; exit 1; }
+            || { echo "le maximize n'a pas ete demande"; cat /tmp/weston-max.log; exit 1; }
 
+          [ -f "$cap/max.1.ppm" ] || { echo "aucune capture d'avant maximize"; cat /tmp/wl-max.log /tmp/weston-max.log; exit 1; }
+          # La derniere capture present plutot que max.3 en dur : le nombre de frames dessinees
+          # depend de la vitesse du renderer, la capture post-maximize peut etre la 2e.
+          last="$(ls -1 "$cap"/max.*.ppm | sort -V | tail -1)"
           read -r b1w b1h <<<"$(head -2 "$cap/max.1.ppm" | tail -1)"
-          read -r b3w b3h <<<"$(head -2 "$cap/max.3.ppm" | tail -1)"
-          echo "avant maximize : ${b1w}x${b1h} - apres : ${b3w}x${b3h}"
+          read -r b3w b3h <<<"$(head -2 "$last" | tail -1)"
+          echo "avant maximize : ${b1w}x${b1h} - apres ($(basename "$last")) : ${b3w}x${b3h}"
+          if [ "$last" = "$cap/max.1.ppm" ]; then
+            echo "aucune capture apres le maximize (frames dessinees insuffisantes ou resize ignore)"
+            cat /tmp/wl-max.log /tmp/weston-max.log
+            exit 1
+          fi
           if [ "$b1w" = "$b3w" ] && [ "$b1h" = "$b3h" ]; then
-            echo "le back buffer n'a pas suivi le maximize du compositeur"; exit 1
+            echo "le back buffer n'a pas suivi le maximize du compositeur"
+            cat /tmp/wl-max.log /tmp/weston-max.log
+            exit 1
           fi
           printf '%s %s %s %s\n' "$b1w" "$b1h" "$b3w" "$b3h" | awk \
             '{ a1 = $1/$2; a3 = $3/$4
