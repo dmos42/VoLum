@@ -219,7 +219,10 @@ and the X11 WM's `ConfigureNotify` each turn "the window grew by 1.25" into "the
 a burst of configure events during an interactive title-bar drag applies one paced resize per
 frame (fork `6d4a0d1df`). On both backends the editor's size absorbs the aspect difference:
 the committed buffer lands at exactly the pixels the compositor proposed (fork `5048841f0`,
-then `e02a846dd`, destination at `a9e38d909`).
+then `e02a846dd`, destination at `a9e38d909`). On KWin the interactive resize still left the
+content not covering the window, so the stand-alone's Wayland window is now locked at the
+size the editor opens with (`346c5c38b`): min = max tells the compositor not to offer edge
+resizing, and the corner resizer re-locks the window when it changes the editor's size.
 That equality is what the screen shows — a buffer smaller than the window the compositor kept
 gets letterboxed in black, which is what KDE users saw at the first maximize. `e02a846dd`
 extends the equality to the fallback branch — the aspect-only and ±1 px configures KWin sends
