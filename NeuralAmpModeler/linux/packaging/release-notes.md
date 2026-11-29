@@ -253,11 +253,28 @@ Nice on the renderer is only half of the answer, though, and the machine that st
 told us so: the audio thread itself now asks for real-time scheduling, the way PipeWire and
 JACK do. At the start of the live loop it tries `SCHED_FIFO` directly — granted when the
 rlimits allow it — then walks the rtkit daemon over the system bus, the one Fedora runs by
-default, down a ladder of priorities (88, 70, 50, 30, 10) because rtkit refuses what exceeds
-its configured maximum instead of clamping, and finally rtkit's high-priority-nice method as
-a last resort. libsystemd is `dlopen`ed at run time, so the binary carries no new linked
-dependency, and a machine where both roads are closed still runs — unprioritized, with the
-reason printed on the terminal under the test heartbeat.
+default, and finally rtkit's high-priority-nice method as a last resort. libsystemd is
+`dlopen`ed at run time, so the binary carries no new linked dependency, and a machine where
+both roads are closed still runs — unprioritized, with the reason printed on the terminal
+under the test heartbeat.
+
+That rtkit half first went out half-blind, and the full-code review called it: the daemon has
+answered to `org.freedesktop.RealtimeKit1` since 2010, while the first cut called the
+pre-0.10 `org.rtkit.rtkit` spelling — every call bounced off the bus before reaching rtkit,
+so on a stock Fedora the promotion never happened, and the pops stayed. The daemon demands a
+second thing no call had made: the asking thread must carry `RLIMIT_RTTIME` at or under its
+`RTTimeUSecMax` (200 ms), and a stock Fedora's hard limit is unlimited — one more refusal.
+This release asks the right name (the legacy spelling kept as a fallback), sets the limit
+first the way the reference clients do, and reads the daemon's `MaxRealtimePriority` and
+`MinNiceLevel` instead of burning calls on values it always refuses — one bus connection,
+two calls. The same pass keeps the GL context current between drawn frames instead of paying
+an `eglMakeCurrent` pair per frame (fork `261515986`, both backends), guards the
+zero-latency case in `NChanDelay` against a null buffer and a modulo by zero, lets the
+Wayland connect wait yield when the UI thread is told to stop, makes the window-closed flag
+atomic, and bounds the live block size by both streams' staging buffers. If pops still
+reach you after this, the `[sched-audio]` lines of a `VOLUM_WL_TEST_HEARTBEAT=1` run say
+which road was taken — the review that found all of this is issues #29 to #39 on this
+repository.
 
 The proof is a CI step that maximizes the stand-alone under a headless weston desktop-shell —
 the compositor-driven resize no mouse can perform headlessly — and checks the back buffer
