@@ -1,13 +1,19 @@
 #include "live-runner.h"
 
 #include <sys/stat.h>
+#include <sys/syscall.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <csignal>
 #include <cstring>
+#include <dlfcn.h>
+#include <pthread.h>
+#include <sched.h>
 #include <string>
 #include <thread>
 #include <vector>
@@ -21,6 +27,110 @@ namespace
 void onSignal(int)
 {
   requestStop();
+}
+
+/** The live loop paces the sound from the thread that opened the device - the
+ * process's main thread, which nothing has ever prioritized. The editor's
+ * meters can push it off the CPU and the sound pops. Ask for real-time
+ * scheduling the way every Linux sound server does: SCHED_FIFO directly when
+ * the rlimits allow it, the rtkit daemon over the system bus otherwise, with
+ * a ladder of priorities because rtkit refuses what exceeds its configured
+ * maximum instead of clamping. libsystemd is dlopen'ed so the binary carries
+ * no hard dependency; absence of both roads is a normal answer - the run
+ * continues unprioritized, and the terminal says so. */
+void PromoteAudioThread()
+{
+  const bool noisy = getenv("VOLUM_WL_TEST_HEARTBEAT") != nullptr;
+  const int priorities[] = {88, 70, 50, 30, 10};
+  struct sched_param param{};
+
+  for (const int prio : priorities)
+  {
+    param.sched_priority = prio;
+
+    if (pthread_setschedparam(pthread_self(), SCHED_FIFO, &param) == 0)
+    {
+      if (noisy)
+        fprintf(stderr, "[sched-audio] SCHED_FIFO %d direct\n", prio);
+      return;
+    }
+  }
+
+  void* systemd = dlopen("libsystemd.so.0", RTLD_NOW | RTLD_LOCAL);
+
+  if (!systemd)
+  {
+    if (noisy)
+      fprintf(stderr, "[sched-audio] libsystemd absente (%s) - thread audio non promu\n", dlerror());
+    return;
+  }
+
+  using BusFn = int (*)(void**);
+  using CallFn = int (*)(void*, const char*, const char*, const char*, const char*, void*, void**, const char*, ...);
+  using UnrefFn = void* (*)(void*);
+
+  const auto busDefault = reinterpret_cast<BusFn>(dlsym(systemd, "sd_bus_default_system"));
+  const auto busCall = reinterpret_cast<CallFn>(dlsym(systemd, "sd_bus_call_method"));
+  const auto busUnref = reinterpret_cast<UnrefFn>(dlsym(systemd, "sd_bus_unref"));
+  const auto msgUnref = reinterpret_cast<UnrefFn>(dlsym(systemd, "sd_bus_message_unref"));
+
+  if (!busDefault || !busCall || !busUnref || !msgUnref)
+  {
+    if (noisy)
+      fprintf(stderr, "[sched-audio] symboles sd_bus absents - thread audio non promu\n");
+    dlclose(systemd);
+    return;
+  }
+
+  const uint64_t tid = static_cast<uint64_t>(syscall(SYS_gettid));
+
+  for (const int prio : priorities)
+  {
+    void* bus = nullptr;
+    void* reply = nullptr;
+
+    if (busDefault(&bus) != 0 || !bus)
+      break;
+
+    const int rc = busCall(bus, "org.rtkit.rtkit", "/org/rtkit/rtkit", "org.rtkit.rtkit",
+                           "MakeThreadRealtime", nullptr, &reply, "tu", tid, static_cast<uint32_t>(prio));
+    msgUnref(reply);
+    busUnref(bus);
+
+    if (rc >= 0)
+    {
+      if (noisy)
+        fprintf(stderr, "[sched-audio] rtkit SCHED_FIFO %d\n", prio);
+      dlclose(systemd);
+      return;
+    }
+  }
+
+  for (const int nice : {-20, -15, -10})
+  {
+    void* bus = nullptr;
+    void* reply = nullptr;
+
+    if (busDefault(&bus) != 0 || !bus)
+      break;
+
+    const int rc = busCall(bus, "org.rtkit.rtkit", "/org/rtkit/rtkit", "org.rtkit.rtkit",
+                           "MakeThreadHighPriority", nullptr, &reply, "si", tid, nice);
+    msgUnref(reply);
+    busUnref(bus);
+
+    if (rc >= 0)
+    {
+      if (noisy)
+        fprintf(stderr, "[sched-audio] rtkit nice %d\n", nice);
+      dlclose(systemd);
+      return;
+    }
+  }
+
+  if (noisy)
+    fprintf(stderr, "[sched-audio] rtkit refuse tout - thread audio non promu (errno %d)\n", errno);
+  dlclose(systemd);
 }
 
 /** The audio panel writes app.conf behind the host's back (issue #10); the
@@ -243,6 +353,8 @@ void closeAudio(Session& session)
 int runRealtime(const Options& opt, Session& session, Engine& eng, EditorSession& editor, bool hasEditor,
                 WavWriter& writer, Loaded& plugin, MidiIn& midi)
 {
+  PromoteAudioThread();
+
   Stream& cap = session.cap;
   Stream& play = session.play;
   FileSource file{session.fromFile ? &session.fileIn : nullptr, session.fileChannels, 0};

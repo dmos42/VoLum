@@ -17,8 +17,9 @@ floating on black. Same behaviour on the X11 path, where a WM's resize had its o
 the bug, and the window is locked at the editor's size once the compositor offers it. The
 page closes on the pops the stand-alone still let through: the editor's rendering thread now
 starts ten nice levels down, so the meters' continuous redraw cannot starve the audio
-thread. Details under "The window follows the compositor's resize" and "The editor stops
-starving the audio thread" below.
+thread, and the audio thread itself now asks the rtkit daemon for real-time scheduling the
+way every Linux sound server does. Details under "The window follows the compositor's
+resize" and "The editor stops starving the audio thread" below.
 
 ## What is on this page, and who made it
 
@@ -247,6 +248,16 @@ with no scheduling protection. The editor's rendering thread now starts ten nice
 feeds the audio path first and the meters get whatever is left. The fix costs the UI nothing
 perceptible — nice 10 is a hint, not a throttle — and needs no capability, no dependency,
 no root.
+
+Nice on the renderer is only half of the answer, though, and the machine that still pops
+told us so: the audio thread itself now asks for real-time scheduling, the way PipeWire and
+JACK do. At the start of the live loop it tries `SCHED_FIFO` directly — granted when the
+rlimits allow it — then walks the rtkit daemon over the system bus, the one Fedora runs by
+default, down a ladder of priorities (88, 70, 50, 30, 10) because rtkit refuses what exceeds
+its configured maximum instead of clamping, and finally rtkit's high-priority-nice method as
+a last resort. libsystemd is `dlopen`ed at run time, so the binary carries no new linked
+dependency, and a machine where both roads are closed still runs — unprioritized, with the
+reason printed on the terminal under the test heartbeat.
 
 The proof is a CI step that maximizes the stand-alone under a headless weston desktop-shell —
 the compositor-driven resize no mouse can perform headlessly — and checks the back buffer
