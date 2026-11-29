@@ -218,9 +218,15 @@ and the X11 WM's `ConfigureNotify` each turn "the window grew by 1.25" into "the
 1.25× what it drew at", through the same frame-tick coalescing the grip drags go through, so
 a burst of configure events during an interactive title-bar drag applies one paced resize per
 frame (fork `6d4a0d1df`). On both backends the editor's size absorbs the aspect difference:
-the committed buffer lands at exactly the pixels the compositor proposed (fork `5048841f0`).
+the committed buffer lands at exactly the pixels the compositor proposed (fork `5048841f0`,
+then `e02a846dd`).
 That equality is what the screen shows — a buffer smaller than the window the compositor kept
-gets letterboxed in black, which is what KDE users saw at the first maximize.
+gets letterboxed in black, which is what KDE users saw at the first maximize. `e02a846dd`
+extends the equality to the fallback branch — the aspect-only and ±1 px configures KWin sends
+on edge drags and settles, which the maximize test never exercised — and derives the viewport
+destination from the buffer actually committed instead of the newest configure, so a proposal
+landing between the queue and its flush can no longer leave the window sized for one thing
+while the surface shows another.
 
 The proof is a CI step that maximizes the stand-alone under a headless weston desktop-shell —
 the compositor-driven resize no mouse can perform headlessly — and checks the back buffer
