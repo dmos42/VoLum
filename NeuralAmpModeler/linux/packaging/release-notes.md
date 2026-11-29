@@ -14,7 +14,11 @@ same 249 bundled captures, no audio path changed since — and what this one fix
 native Wayland window exposed: **the editor now follows a resize the compositor imposes**
 (maximize, tiling, a drag at the title bar) instead of leaving its design-size content
 floating on black. Same behaviour on the X11 path, where a WM's resize had its own version of
-the bug. Details under "The window follows the compositor's resize" below.
+the bug, and the window is locked at the editor's size once the compositor offers it. The
+page closes on the pops the stand-alone still let through: the editor's rendering thread now
+starts ten nice levels down, so the meters' continuous redraw cannot starve the audio
+thread. Details under "The window follows the compositor's resize" and "The editor stops
+starving the audio thread" below.
 
 ## What is on this page, and who made it
 
@@ -230,6 +234,19 @@ on edge drags and settles, which the maximize test never exercised — and deriv
 destination from the buffer actually committed instead of the newest configure, so a proposal
 landing between the queue and its flush can no longer leave the window sized for one thing
 while the surface shows another.
+
+## The editor stops starving the audio thread
+
+With the window locked and the close button fixed, the stand-alone was still popping the
+audio now and then. The cause is arithmetic, not drivers: the audio runs on the host's main
+thread through a blocking ALSA loop with no priority, and the editor redraws the full UI at
+60 fps continuously because the meters keep it dirty — measured at 205% CPU under a software
+GL renderer, i.e. two cores of the machine drawing while the sound is fed from one thread
+with no scheduling protection. The editor's rendering thread now starts ten nice levels down
+(fork `ea57d9384`, both backends, GL workers inheriting the nice), so the Linux scheduler
+feeds the audio path first and the meters get whatever is left. The fix costs the UI nothing
+perceptible — nice 10 is a hint, not a throttle — and needs no capability, no dependency,
+no root.
 
 The proof is a CI step that maximizes the stand-alone under a headless weston desktop-shell —
 the compositor-driven resize no mouse can perform headlessly — and checks the back buffer
