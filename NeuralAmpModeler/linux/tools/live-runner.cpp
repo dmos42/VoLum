@@ -1,5 +1,6 @@
 #include "live-runner.h"
 
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 
@@ -33,11 +34,14 @@ void onSignal(int)
  * process's main thread, which nothing has ever prioritized. The editor's
  * meters can push it off the CPU and the sound pops. Ask for real-time
  * scheduling the way every Linux sound server does: SCHED_FIFO directly when
- * the rlimits allow it, the rtkit daemon over the system bus otherwise, with
- * a ladder of priorities because rtkit refuses what exceeds its configured
- * maximum instead of clamping. libsystemd is dlopen'ed so the binary carries
- * no hard dependency; absence of both roads is a normal answer - the run
- * continues unprioritized, and the terminal says so. */
+ * the rlimits allow it, the rtkit daemon over the system bus otherwise. rtkit
+ * lives at org.freedesktop.RealtimeKit1 and refuses what exceeds its
+ * configured maximum instead of clamping, so the maximum is read first and
+ * asked for exactly; it also checks the asking thread's RLIMIT_RTTIME hard
+ * limit against its RTTimeUSecMax, so that limit is set the way the reference
+ * clients do it. libsystemd is dlopen'ed so the binary carries no hard
+ * dependency; absence of both roads is a normal answer - the run continues
+ * unprioritized, and the terminal says so. */
 void PromoteAudioThread()
 {
   const bool noisy = getenv("VOLUM_WL_TEST_HEARTBEAT") != nullptr;
@@ -67,14 +71,16 @@ void PromoteAudioThread()
 
   using BusFn = int (*)(void**);
   using CallFn = int (*)(void*, const char*, const char*, const char*, const char*, void*, void**, const char*, ...);
+  using ReadFn = int (*)(void*, const char*, ...);
   using UnrefFn = void* (*)(void*);
 
   const auto busDefault = reinterpret_cast<BusFn>(dlsym(systemd, "sd_bus_default_system"));
   const auto busCall = reinterpret_cast<CallFn>(dlsym(systemd, "sd_bus_call_method"));
+  const auto msgRead = reinterpret_cast<ReadFn>(dlsym(systemd, "sd_bus_message_read"));
   const auto busUnref = reinterpret_cast<UnrefFn>(dlsym(systemd, "sd_bus_unref"));
   const auto msgUnref = reinterpret_cast<UnrefFn>(dlsym(systemd, "sd_bus_message_unref"));
 
-  if (!busDefault || !busCall || !busUnref || !msgUnref)
+  if (!busDefault || !busCall || !msgRead || !busUnref || !msgUnref)
   {
     if (noisy)
       fprintf(stderr, "[sched-audio] symboles sd_bus absents - thread audio non promu\n");
@@ -84,53 +90,107 @@ void PromoteAudioThread()
 
   const uint64_t tid = static_cast<uint64_t>(syscall(SYS_gettid));
 
-  for (const int prio : priorities)
+  void* bus = nullptr;
+  const int busRc = busDefault(&bus);
+
+  if (busRc != 0 || !bus)
   {
-    void* bus = nullptr;
-    void* reply = nullptr;
-
-    if (busDefault(&bus) != 0 || !bus)
-      break;
-
-    const int rc = busCall(bus, "org.rtkit.rtkit", "/org/rtkit/rtkit", "org.rtkit.rtkit",
-                           "MakeThreadRealtime", nullptr, &reply, "tu", tid, static_cast<uint32_t>(prio));
-    msgUnref(reply);
-    busUnref(bus);
-
-    if (rc >= 0)
-    {
-      if (noisy)
-        fprintf(stderr, "[sched-audio] rtkit SCHED_FIFO %d\n", prio);
-      dlclose(systemd);
-      return;
-    }
+    if (noisy)
+      fprintf(stderr, "[sched-audio] pas de bus systeme (%d) - thread audio non promu\n", busRc);
+    dlclose(systemd);
+    return;
   }
 
-  for (const int nice : {-20, -15, -10})
-  {
-    void* bus = nullptr;
-    void* reply = nullptr;
+  // rtkit refuses a thread whose RLIMIT_RTTIME hard limit is above its
+  // RTTimeUSecMax; the stock limit is unlimited, so set ours first - lowering
+  // a hard limit is always allowed, 200 ms is the daemon's default maximum.
+  struct rlimit rttime{200000, 200000};
+  setrlimit(RLIMIT_RTTIME, &rttime);
 
-    if (busDefault(&bus) != 0 || !bus)
-      break;
+  const auto callRtkit = [&](const char* service, const char* path, const char* iface) {
+    const auto intProperty = [&](const char* prop, int fallback) {
+      void* reply = nullptr;
+      int value = fallback;
 
-    const int rc = busCall(bus, "org.rtkit.rtkit", "/org/rtkit/rtkit", "org.rtkit.rtkit",
-                           "MakeThreadHighPriority", nullptr, &reply, "si", tid, nice);
-    msgUnref(reply);
-    busUnref(bus);
+      if (busCall(bus, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus.Properties",
+                  "Get", nullptr, &reply, "ss", iface, prop) >= 0 && reply)
+      {
+        int32_t got = 0;
 
-    if (rc >= 0)
+        if (msgRead(reply, "v", "i", &got) >= 0)
+          value = got;
+
+        msgUnref(reply);
+      }
+
+      return value;
+    };
+
+    const int maxPrio = intProperty("MaxRealtimePriority", 20);
+    const int minNice = intProperty("MinNiceLevel", -15);
+    int lastRc = 0;
+
+    const int rtTry[2] = {maxPrio, maxPrio / 2};
+
+    for (const int prio : rtTry)
     {
-      if (noisy)
-        fprintf(stderr, "[sched-audio] rtkit nice %d\n", nice);
-      dlclose(systemd);
-      return;
-    }
-  }
+      if (prio <= 0)
+        continue;
 
-  if (noisy)
-    fprintf(stderr, "[sched-audio] rtkit refuse tout - thread audio non promu (errno %d)\n", errno);
+      void* reply = nullptr;
+      lastRc = busCall(bus, service, path, iface, "MakeThreadRealtime", nullptr, &reply, "tu", tid,
+                       static_cast<uint32_t>(prio));
+
+      if (reply)
+        msgUnref(reply);
+
+      if (lastRc >= 0)
+      {
+        if (noisy)
+          fprintf(stderr, "[sched-audio] rtkit SCHED_FIFO %d\n", prio);
+        return true;
+      }
+    }
+
+    const int niceTry[2] = {minNice, minNice + 5};
+
+    for (const int nice : niceTry)
+    {
+      if (nice > 0)
+        continue;
+
+      void* reply = nullptr;
+      lastRc = busCall(bus, service, path, iface, "MakeThreadHighPriority", nullptr, &reply, "si", tid, nice);
+
+      if (reply)
+        msgUnref(reply);
+
+      if (lastRc >= 0)
+      {
+        if (noisy)
+          fprintf(stderr, "[sched-audio] rtkit nice %d\n", nice);
+        return true;
+      }
+    }
+
+    if (noisy)
+      fprintf(stderr, "[sched-audio] rtkit refuse tout sous %s - thread audio non promu (sd-bus %d)\n", service,
+              lastRc);
+
+    return false;
+  };
+
+  // The daemon has answered to org.freedesktop.RealtimeKit1 since 2010; the
+  // org.rtkit.rtkit trio is the pre-0.10 spelling, kept as a fallback.
+  const bool promoted = callRtkit("org.freedesktop.RealtimeKit1", "/org/freedesktop/RealtimeKit1",
+                                  "org.freedesktop.RealtimeKit1")
+                        || callRtkit("org.rtkit.rtkit", "/org/rtkit/rtkit", "org.rtkit.rtkit");
+
+  busUnref(bus);
   dlclose(systemd);
+
+  if (!promoted && noisy)
+    fprintf(stderr, "[sched-audio] aucune voie de promotion - thread audio non promu\n");
 }
 
 /** The audio panel writes app.conf behind the host's back (issue #10); the
@@ -146,18 +206,27 @@ public:
     mLast = StatMtime();
   }
 
-  /** True once per actual change of the file, false while it stands still. */
+  /** True once per actual change of the file, false while it stands still.
+   * Throttled to one stat per 500 ms: this runs per audio block, and the
+   * syscall belongs to the conf channel, not to the pacing of the sound. */
   bool Changed()
   {
     if (mPath.empty())
       return false;
 
-    const long long now = StatMtime();
+    const auto now = std::chrono::steady_clock::now();
 
-    if (now == mLast)
+    if (now < mNextPoll)
       return false;
 
-    mLast = now;
+    mNextPoll = now + std::chrono::milliseconds(500);
+
+    const long long mtime = StatMtime();
+
+    if (mtime == mLast)
+      return false;
+
+    mLast = mtime;
     return true;
   }
 
@@ -174,6 +243,7 @@ private:
 
   std::string mPath;
   long long mLast = -1;
+  std::chrono::steady_clock::time_point mNextPoll{};
 };
 
 /** The stream has to be reopened for a device or period change to mean
@@ -183,8 +253,8 @@ private:
  * (the desktop is holding the card) is answered by giving the previous
  * settings back - the run continues on what was working, and the reason is on
  * the terminal, where the panel said the verdict would be printed. */
-int ReopenStream(Options& opt, const Options& previous, Loaded& plugin, Session& session, Engine& eng,
-                 WavWriter& writer)
+int ReopenStream(Options& opt, const Options& previous, ConfSnapshot& seen, Loaded& plugin, Session& session,
+                 Engine& eng, WavWriter& writer)
 {
   const unsigned int oldBlock = session.blockFrames;
   const unsigned int oldRate = session.rate;
@@ -210,6 +280,16 @@ int ReopenStream(Options& opt, const Options& previous, Loaded& plugin, Session&
       fprintf(stderr, "l'ancien peripherique refuse lui aussi : %s\n", err.c_str());
       return rc;
     }
+
+    // The snapshot still claims the refused settings are applied; on the next
+    // conf change ApplyConfChanges would diff against the wrong baseline and
+    // silently drop the device the user asked for.
+    seen = ConfSnapshot{};
+    seen.out = opt.outDevice;
+    seen.in = opt.inDevice;
+    seen.period = opt.period;
+    seen.periods = opt.periods;
+    seen.noIn = opt.noIn;
   }
 
   eng.setup(plugin, session.blockFrames);
@@ -320,6 +400,10 @@ int openAudio(const Options& opt, Loaded& plugin, Session& session, std::string&
     if (session.cap.pcm)
     {
       blockFrames = std::max(session.cap.periodFrames, session.play.periodFrames);
+      // Each staging buffer holds its own stream's bufferFrames; a direct-hardware
+      // pair with mismatched constraints could see the bigger period overflow the
+      // smaller stream's buffer.
+      blockFrames = std::min(blockFrames, std::min(session.cap.bufferFrames, session.play.bufferFrames));
       queuedFrames += double(session.cap.bufferFrames) + double(session.cap.periodFrames);
     }
 
@@ -395,7 +479,7 @@ int runRealtime(const Options& opt, Session& session, Engine& eng, EditorSession
 
     printf("reglage audio change dans %s : reouverture du flux\n", live.configFile.c_str());
 
-    if (ReopenStream(live, previous, plugin, session, eng, writer) != 0)
+    if (ReopenStream(live, previous, seen, plugin, session, eng, writer) != 0)
       status = 4;
   };
 
