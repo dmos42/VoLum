@@ -1,21 +1,20 @@
-<!-- Le texte de cette page (https://github.com/dmos42/VoLum/releases/tag/v1.3.1-linux.11) .
+<!-- Le texte de cette page (https://github.com/dmos42/VoLum/releases/tag/v1.3.1-linux.12) .
      Le job `Linux AppImage` (.github/workflows/linux-appimage.yml) cree la page a partir de
      ce fichier quand un tag `v*-linux*` n'a pas encore de release, puis y depose les fichiers
      qu'il vient de construire : pousser un tag suffit, et texte et artifacts viennent du meme
      commit. Pour corriger la page sans pousser un nouveau tag :
-       gh release edit v1.3.1-linux.11 --repo dmos42/VoLum --notes-file \
+       gh release edit v1.3.1-linux.12 --repo dmos42/VoLum --notes-file \
            NeuralAmpModeler/linux/packaging/release-notes.md
      Les nombres cites viennent de test/meter-motion-test.bash, du probe, et du job lui-meme. -->
 
 VoLum 1.3.1 for Linux, x86_64: the VST3 a DAW loads, the LV2 and CLAP the other hosts load,
 and a stand-alone that needs no DAW at all.
-Same amp as [v1.3.1-linux.10](https://github.com/dmos42/VoLum/releases/tag/v1.3.1-linux.10) —
-same 249 bundled captures, no audio path changed since — and what this one adds is the
-expensive half of the Wayland question: **the stand-alone's window is a native Wayland
-surface now**, xdg-shell and EGL spoken by the plug-in itself, fractional scaling announced
-by the compositor live — no XWayland, no XSETTINGS snapshot. The 150 % back buffer that the
-last release proved 1.5× through XSETTINGS is 1.5× again here, this time because weston said
-so. Details under "The stand-alone's window is native Wayland now" below.
+Same amp as [v1.3.1-linux.11](https://github.com/dmos42/VoLum/releases/tag/v1.3.1-linux.11) —
+same 249 bundled captures, no audio path changed since — and what this one fixes is what the
+native Wayland window exposed: **the editor now follows a resize the compositor imposes**
+(maximize, tiling, a drag at the title bar) instead of leaving its design-size content
+floating on black. Same behaviour on the X11 path, where a WM's resize had its own version of
+the bug. Details under "The window follows the compositor's resize" below.
 
 ## What is on this page, and who made it
 
@@ -196,6 +195,26 @@ still stops the way it should when you close the window.
 The proof is a CI step that runs the stand-alone under a headless weston: the editor renders
 natively (captures non-blank at the requested size), the 150 % desktop keeps a back buffer
 exactly 1.5× the 100 % one, and a compositor killed mid-run ends the host cleanly.
+
+## The window follows the compositor's resize
+
+Enlarging the stand-alone's window from the compositor's side — the maximize button, a tiled
+layout, a drag at the title bar — used to leave the UI at its design size: the controls stayed
+parked in the top-left corner and the rest of the window was black. The compositor's size
+proposal was forwarded to the editor with the draw scale kept, and an editor that scales
+rather than reflows has nothing to put in the extra space.
+
+Now the window's growth ratio — the smaller of the two axes, exactly the arithmetic the corner
+grip uses — becomes a draw scale change, on both backends: the Wayland toplevel's configure
+and the X11 WM's `ConfigureNotify` each turn "the window grew by 1.25" into "the UI draws at
+1.25× what it drew at", through the same frame-tick coalescing the grip drags go through, so
+a burst of configure events during an interactive title-bar drag applies one paced resize per
+frame (fork `6d4a0d1df`). On X11, where GLX draws into the window itself, the editor's size
+absorbs the aspect difference so the buffer lands at exactly the pixels the WM chose.
+
+The proof is a CI step that maximizes the stand-alone under a headless weston desktop-shell —
+the compositor-driven resize no mouse can perform headlessly — and checks the back buffer
+followed (size changed, the UI's aspect preserved, captures non-blank).
 
 ## What this release fixed in the iPlug 2 fork
 

@@ -377,6 +377,63 @@ jobs:
           rm -rf "$cap" "$XDG_RUNTIME_DIR"
         shell: bash
 
+      - name: Follow a compositor-driven resize on Wayland
+        # Quand le compositeur impose une taille (maximize, tuilage), l'editeur doit suivre :
+        # il convertit la taille proposee en changement de draw scale (le meme rapport que le
+        # grip de coin) au lieu de laisser le contenu a sa taille de design sur fond noir.
+        # kiosk-shell preserve l'aspect des fenetres, desktop-shell maximise vraiment dans la
+        # zone de travail - c'est lui qui declenche une configure qui change l'aspect. Le hook
+        # VOLUM_WL_TEST_MAXIMIZE demande le maximize 3 s apres l'ouverture ; la capture d'avant
+        # (frame 20) et celle d'apres (frame 120) doivent différer, garder l'aspect de l'UI et
+        # rester non noires.
+        run: |
+          set -o pipefail
+          cap="$(mktemp -d)"
+          export XDG_RUNTIME_DIR="$(mktemp -d)"
+          chmod 700 "$XDG_RUNTIME_DIR"
+          weston --backend=headless-backend.so --renderer=gl \
+            --socket=wayland-test --width=1280 --height=720 > /tmp/weston-max.log 2>&1 &
+          for i in $(seq 1 50); do [ -S "$XDG_RUNTIME_DIR/wayland-test" ] && break; sleep 0.1; done
+          [ -S "$XDG_RUNTIME_DIR/wayland-test" ] || { cat /tmp/weston-max.log; exit 1; }
+
+          WAYLAND_DISPLAY=wayland-test VOLUM_BACKEND=wayland VOLUM_LINUX_CAPTURE="$cap/max" \
+            VOLUM_WL_TEST_MAXIMIZE=3 LIBGL_ALWAYS_SOFTWARE=1 \
+            ./build/linux/volum-app \
+            --in-file /tmp/ci-tone.wav --out-file /tmp/wl-out3.wav --seconds 20 2>&1 | tee /tmp/wl-max.log
+          grep -q 'verdict : sortie sonore' /tmp/wl-max.log \
+            || { echo "le module n'a pas tourne sur la session Wayland maximisee"; exit 1; }
+          grep -q 'xdg_toplevel_set_maximized' /tmp/wl-max.log \
+            || { echo "le maximize n'a pas ete demande"; exit 1; }
+
+          read -r b1w b1h <<<"$(head -2 "$cap/max.1.ppm" | tail -1)"
+          read -r b3w b3h <<<"$(head -2 "$cap/max.3.ppm" | tail -1)"
+          echo "avant maximize : ${b1w}x${b1h} - apres : ${b3w}x${b3h}"
+          if [ "$b1w" = "$b3w" ] && [ "$b1h" = "$b3h" ]; then
+            echo "le back buffer n'a pas suivi le maximize du compositeur"; exit 1
+          fi
+          printf '%s %s %s %s\n' "$b1w" "$b1h" "$b3w" "$b3h" | awk \
+            '{ a1 = $1/$2; a3 = $3/$4
+               if (a3 < a1*0.98 || a3 > a1*1.02) {
+                 print "l aspect de l UI n est pas preserve par le resize du compositeur"; exit 1 } }'
+          for f in "$cap"/max.*.ppm; do
+            python3 - "$f" <<'PY'
+          import sys
+          data = open(sys.argv[1], 'rb').read()
+          pixels = data.split(b'\n', 3)[3]
+          step = max(1, len(pixels) // 20000)
+          lit = sum(1 for i in range(0, len(pixels) - 2, step)
+                    if pixels[i] > 8 or pixels[i + 1] > 8 or pixels[i + 2] > 8)
+          total = len(range(0, len(pixels) - 2, step))
+          if lit < total * 0.8:
+              sys.exit(f"{sys.argv[1]} : capture presque noire ({lit}/{total})")
+          PY
+          done
+
+          kill %1 2>/dev/null || true
+          wait %1 2>/dev/null || true
+          rm -rf "$cap" "$XDG_RUNTIME_DIR"
+        shell: bash
+
       - name: Two VoLum instances in one process
         # A DAW session holds two or three VoLum instances over the same dlopen()ed
         # module (issue #19): each keeps its own parameters, both editors run side by
