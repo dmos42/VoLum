@@ -10,7 +10,8 @@
 
  This is the check the issue asks for in its own words: the same WAV through
  LV2 and through VST3, the same SHA256; CLAP, the same engine behind a second
- surface. It also pins the parameter count the issue quotes (233), so a
+ surface. It also pins the parameter count the issue quotes (233; 237 since
+ the #42 variable mid EQ added four), so a
  parameter added upstream is a visible change here, not a silent port drift.
 
  The state round-trip (issue #15) is the session-reload story, once per
@@ -67,7 +68,7 @@ using namespace volumlinux;
 constexpr unsigned int kRate = 48000;
 constexpr unsigned int kFrames = 24000; // half a second
 constexpr unsigned int kMaxBlockFrames = 512;
-constexpr unsigned int kDefaultParamCount = 233;
+constexpr unsigned int kDefaultParamCount = 237;
 
 // The parameter the plumbing check moves: kOutputLevel (VST3 index 6, default
 // 0.8), applied in the plug-in path by _ProcessOutput - so it changes the audio
