@@ -9,17 +9,21 @@
 
 VoLum 1.3.1 for Linux, x86_64: the VST3 a DAW loads, the LV2 and CLAP the other hosts load,
 and a stand-alone that needs no DAW at all.
+What this build adds is the 1.3.1 feature wave, finished on the fork: the POST chorus pedal
+gains **Phaser, Flanger and Rotary** voices ([#41](https://github.com/dmos42/VoLum/issues/41)),
+the tone stack's mid becomes a **movable, variable-Q voice** with MID FREQ and MID Q knobs on
+both lanes ([#42](https://github.com/dmos42/VoLum/issues/42)), and any continuous knob takes a
+**MIDI learn** binding - right-click, move a control, it plays
+([#40](https://github.com/dmos42/VoLum/issues/40)). The audio-path probe the previous pages
+quoted still holds: the four chorus voices this release started with render unchanged, and
+the mid EQ at its shipped 425 Hz / Q 0.707 defaults is the same filter bit for bit, so every
+preset and session made on an earlier 1.3.1 build sounds exactly as it did. Details under
+"Three more chorus voices, a movable mid, and MIDI learn" below.
+
 Same amp as [v1.3.1-linux.11](https://github.com/dmos42/VoLum/releases/tag/v1.3.1-linux.11) —
-same 249 bundled captures, no audio path changed since — and what this one fixes is what the
-native Wayland window exposed: **the editor now follows a resize the compositor imposes**
-(maximize, tiling, a drag at the title bar) instead of leaving its design-size content
-floating on black. Same behaviour on the X11 path, where a WM's resize had its own version of
-the bug, and the window is locked at the editor's size once the compositor offers it. The
-page closes on the pops the stand-alone still let through: the editor's rendering thread now
-starts ten nice levels down, so the meters' continuous redraw cannot starve the audio
-thread, and the audio thread itself now asks the rtkit daemon for real-time scheduling the
-way every Linux sound server does. Details under "The window follows the compositor's
-resize" and "The editor stops starving the audio thread" below.
+same 249 bundled captures, and the Wayland window and real-time scheduling work this page
+describes below ("The window follows the compositor's resize", "The editor stops starving
+the audio thread") carry over unchanged.
 
 ## What is on this page, and who made it
 
@@ -50,6 +54,43 @@ have settled. That comparison is
 the one worth having: an AppImage does not usually fail by refusing to start, it fails by
 loading some other copy of the plug-in — and neither a size nor a hash can see that.
 
+## Three more chorus voices, a movable mid, and MIDI learn
+
+**Phaser, Flanger, Rotary** ([#41](https://github.com/dmos42/VoLum/issues/41)): the POST
+chorus pedal's mode picker gains the three voices upstream's
+[guitarlum/VoLum#33](https://github.com/guitarlum/VoLum/issues/33) asked for after the chorus
+itself. Phaser runs six first-order all-pass stages per side swept by one LFO, with TONE as
+the regeneration fed back around the chain; Flanger is the classic short-delay jet with a
+true ms peak-to-peak sweep and the same regeneration law; Rotary is the Leslie split - the
+crossover (TONE, 200 Hz - 2 kHz) separates the signal BEFORE the delay lines, so the horn
+band and the mono drum band are delayed separately and summed, never multiplied, and the
+horn pans while the drum stays centred. All three share the chorus knobs (RATE, DEPTH, TONE,
+WIDTH, MIX) with per-mode knob memory like the four chorus voices, persist in the same chunk
+id tail, and cost microseconds a block. The golden reference for the group was regenerated
+for the rotary fix; the other six renders are byte-identical.
+
+**The mid moves** ([#42](https://github.com/dmos42/VoLum/issues/42)): upstream's
+[guitarlum/VoLum#34](https://github.com/guitarlum/VoLum/issues/34) wanted at least a mid EQ
+whose frequency moves. The tone stack's mid is a variable-Q peaking voice now - MID FREQ
+(200 Hz - 2 kHz) and MID Q (0.5 - 8) knobs on the main lane and on the SUPPORT lane, in the
+keyboard model, in the dual-amp JSON, in scenes, factory presets and the chunk id tail
+(schema 7, "tone"). At the shipped 425 Hz / Q 0.707 defaults the filter is the legacy fixed
+mid bit for bit - the tone-stack golden hash is unchanged - so nothing a preset or a session
+held moves. One bug fell out of the review while wiring this: the SUPPORT lane's mid EQ
+values were read back at the default on every preset/scene recall (`ReadDualAmpBlock` never
+read the two new keys); fixed and covered by the settings round-trip test.
+
+**MIDI learn** ([#40](https://github.com/dmos42/VoLum/issues/40)): right-click any continuous
+knob (both lanes' amp knobs, the pans, the POST pedal knobs, the PRE pedal knobs), choose
+"MIDI learn...", move a control - the first CC 0-119 received binds to that knob and drives
+it mid-block through the exact host-automation sequence the VST3 wrapper uses, so the DSP,
+the editor and the host see one movement. The rule set is the one a pedalboard can live
+with: one CC maps to at most one parameter and back; the Sound-recall CC (and program
+change) always means "recall slot n" and is never bindable; switches, pickers and steppers
+are refused. Bindings persist in the DAW chunk ("learn" id-tail key) and in the stand-alone's
+machine settings, and the settings page's MIDI tab shows what is armed and what is bound.
+Esc or the same menu cancels an arm.
+
 ## The plug-in in every host format a Linux DAW loads
 
 Until this release the port spoke VST3 only. An LV2 bundle and a CLAP module ship beside it
@@ -57,7 +98,8 @@ now, and they are not re-implementations: each is a thin format surface that `dl
 very VST3 module the zip carries and drives it through the same block loop a host drives,
 handing automation over the way a DAW does — through the block's `inputParameterChanges`.
 One engine, three sockets. The LV2 bundle's TTL files are generated from the module's own
-parameter list at build time (233 controls), so the metadata and the binary cannot drift
+parameter list at build time (237 controls since the mid EQ joined), so the metadata and the
+binary cannot drift
 apart.
 
 What makes three sockets trustworthy is the check that keeps them honest,
@@ -454,7 +496,7 @@ installed stand-alone needs that refresh too.
 
 ## What was checked, by machine rather than by ear
 
-- The VST3 loads, enumerates and processes: 2 in / 2 out, MIDI in, 233 parameters; a 440 Hz
+- The VST3 loads, enumerates and processes: 2 in / 2 out, MIDI in, 237 parameters; a 440 Hz
   test tone in comes out at crest −17.0 dBFS, RMS −27.8 dBFS.
 - **The three host formats render the same bytes.** `volum-wrapper-check`, with rigs in this
   job and without rigs in the plug-in job: direct engine = LV2 = CLAP, at defaults and with a
