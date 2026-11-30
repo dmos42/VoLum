@@ -74,6 +74,7 @@ add_executable(NeuralAmpModeler-Tests
   test_volum_self_capture_format.cpp
   test_volum_tremolo.cpp
   test_volum_chorus.cpp
+  test_volum_midi_learn.cpp
   test_volum_ir_file_guard.cpp
   test_volum_import_naming.cpp
   test_volum_pre_post_lock.cpp
@@ -149,6 +150,14 @@ target_compile_definitions(NeuralAmpModeler-Tests PRIVATE
   _CRT_SECURE_NO_DEPRECATE
   _CRT_NONSTDC_NO_DEPRECATE
 )
+
+# WDL's heapbuf.h uses malloc/free without including <cstdlib>; Windows and
+# macOS clang pull it in transitively, gcc does not. Force it on Linux so the
+# doctest suite can build there too.
+if(UNIX AND NOT APPLE)
+  target_compile_options(NeuralAmpModeler-Tests PRIVATE -include cstdlib)
+  target_link_libraries(NeuralAmpModeler-Tests PRIVATE atomic)
+endif()
 
 if(APPLE)
   enable_language(OBJCXX)

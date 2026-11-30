@@ -113,6 +113,8 @@ void NeuralAmpModeler::_VolumSaveCurrentToSettings()
   s.gateThreshold = GetParam(kNoiseGateThreshold)->Value();
   s.toneBass = GetParam(kToneBass)->Value();
   s.toneMid = GetParam(kToneMid)->Value();
+  s.toneMidFreq = GetParam(kToneMidFreq)->Value();
+  s.toneMidQ = GetParam(kToneMidQ)->Value();
   s.toneTreble = GetParam(kToneTreble)->Value();
   s.outputLevel = GetParam(kOutputLevel)->Value();
   s.noiseGateActive = GetParam(kNoiseGateActive)->Bool();
@@ -130,6 +132,8 @@ void NeuralAmpModeler::_VolumSaveCurrentToSettings()
   s.supportGateThreshold = GetParam(kSupportNoiseGateThreshold)->Value();
   s.supportToneBass = GetParam(kSupportToneBass)->Value();
   s.supportToneMid = GetParam(kSupportToneMid)->Value();
+  s.supportToneMidFreq = GetParam(kSupportToneMidFreq)->Value();
+  s.supportToneMidQ = GetParam(kSupportToneMidQ)->Value();
   s.supportToneTreble = GetParam(kSupportToneTreble)->Value();
   s.supportOutputLevel = GetParam(kSupportOutputLevel)->Value();
   s.supportNoiseGateActive = GetParam(kSupportNoiseGateActive)->Bool();

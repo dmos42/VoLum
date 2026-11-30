@@ -1280,6 +1280,13 @@ volum::VoLumAmpSettings MakeFullyPopulatedAmpSettings()
   s.gateThreshold = -40.0;
   s.toneBass = 3.0;
   s.toneMid = 4.0;
+  // #42: the variable mid-EQ voice. Set explicitly so the mutation oracle's
+  // perturbations stay inside the codec's clamp range: a half of the 0.707
+  // default (0.3535) falls below the 0.5 floor, and the out-of-range reader
+  // then falls back to the very default the fixture started from, which would
+  // make the mutation unobservable instead of testing the compare.
+  s.toneMidFreq = 800.0;
+  s.toneMidQ = 2.5;
   s.toneTreble = 6.0;
   s.outputLevel = -2.0;
   s.noiseGateActive = false;
@@ -1331,6 +1338,8 @@ volum::VoLumAmpSettings MakeFullyPopulatedAmpSettings()
   s.supportGateThreshold = -30.0;
   s.supportToneBass = 2.0;
   s.supportToneMid = 3.0;
+  s.supportToneMidFreq = 900.0;
+  s.supportToneMidQ = 3.5;
   s.supportToneTreble = 4.0;
   s.supportOutputLevel = -1.0;
   s.supportNoiseGateActive = false;

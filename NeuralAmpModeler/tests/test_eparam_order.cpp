@@ -116,8 +116,13 @@ TEST_CASE("EParam indices are contiguous from kInputLevel through kNumParams")
   CHECK(kChorusTone == kChorusDepth + 1);
   CHECK(kChorusWidth == kChorusTone + 1);
   CHECK(kChorusMix == kChorusWidth + 1);
-  CHECK(kNumParams == kChorusMix + 1);
-  CHECK(kChorusActive >= kVoLumChunkParamPrefixCount);
+
+  CHECK(kToneMidFreq == kChorusMix + 1);
+  CHECK(kToneMidQ == kToneMidFreq + 1);
+  CHECK(kSupportToneMidFreq == kToneMidQ + 1);
+  CHECK(kSupportToneMidQ == kSupportToneMidFreq + 1);
+  CHECK(kNumParams == kSupportToneMidQ + 1);
+  CHECK(kToneMidFreq >= kVoLumChunkParamPrefixCount);
 }
 
 TEST_CASE("EParam: total count is stable")
@@ -134,7 +139,8 @@ TEST_CASE("EParam: total count is stable")
   // POST Chorus pedal appended 7 params (Active, Mode, Rate, Depth, Tone, Width,
   // Mix): 93 -> 100. The chunk prefix stays frozen at 93 - anything past it is
   // id-tail JSON only, which is what makes this append safe for 1.2.2 readers.
-  CHECK(kNumParams == 100);
+  // Variable-Q mid EQ appended 4 params (MidFreq, MidQ + SUPPORT twins): 100 -> 104.
+  CHECK(kNumParams == 104);
   CHECK(kVoLumChunkParamPrefixCount == 93);
   CHECK(kNumParams >= kVoLumChunkParamPrefixCount);
 }

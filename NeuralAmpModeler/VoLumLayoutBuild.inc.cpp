@@ -368,15 +368,24 @@ void NeuralAmpModeler::_BuildVoLumLayout(IGraphics* pGraphics)
     });
   pGraphics->AttachControl(hero, kCtrlTagVoLumHeroImage);
 
+  // Every knob shares one MIDI Learn (#40) handoff, built here once per build;
+  // the right-click menu it feeds is the only arm/clear surface.
+  const volum::VoLumKnobMidiLearnFns knobMidiLearn = VolumMidiLearnFns();
+
   // PAN knobs live in the bottom-right of each lane's hero panel. Visibility is toggled in
   // _VolumApplyDualAmpFocus â€” mono mode hides both. They use volumPanKnobStyle which has a
   // transparent background so the knob blends into the hero art instead of punching a square
   // dark patch through it.
-  pGraphics->AttachControl(
-    new VoLumPanKnobControl(hero->GetMainPanKnobSlot(), kMainAmpPan, volumPanKnobStyle), -1, "MAIN_PAN_KNOB");
-  pGraphics->AttachControl(
-    new VoLumPanKnobControl(hero->GetSupportPanKnobSlot(), kSupportAmpPan, volumPanKnobStyleSupport), -1,
-    "SUPPORT_PAN_KNOB");
+  {
+    auto* panKnob = new VoLumPanKnobControl(hero->GetMainPanKnobSlot(), kMainAmpPan, volumPanKnobStyle);
+    panKnob->SetMidiLearn(knobMidiLearn);
+    pGraphics->AttachControl(panKnob, -1, "MAIN_PAN_KNOB");
+  }
+  {
+    auto* panKnob = new VoLumPanKnobControl(hero->GetSupportPanKnobSlot(), kSupportAmpPan, volumPanKnobStyleSupport);
+    panKnob->SetMidiLearn(knobMidiLearn);
+    pGraphics->AttachControl(panKnob, -1, "SUPPORT_PAN_KNOB");
+  }
   pGraphics->AttachControl(new VoLumSupportPolarityControl(
                              hero->GetSupportPolarityToggleSlot(), [this]() { return mSupportPolarityInvert.load(); },
                              [this]() {
@@ -467,12 +476,12 @@ void NeuralAmpModeler::_BuildVoLumLayout(IGraphics* pGraphics)
   pGraphics->AttachControl(new VoLumSubRowTextControl(subRowArea), kCtrlTagVoLumSubRowText);
   yPos += 54.f + 12.f; // Name + rule + gap
 
-  // ---- Knobs: [Channel] | [Input, Gate] | [Bass, Mid, Treble] | [Output] ----
+  // ---- Knobs: [Channel] | [Input, Gate] | [Bass, Mid, Freq, Q, Treble] | [Output] ----
   const float colW = 64.f;
   const float divW = 12.f;
   const float knobRowTop = yPos;
   const float knobT = knobRowTop + 20.f; // labelH
-  const float totalW = 7 * colW + 3 * divW + 20.f;
+  const float totalW = 9 * colW + 3 * divW + 20.f;
   const float rowLeft = mainCX - totalW / 2.f;
 
   auto knobX = [&](int slot) -> float {
@@ -482,7 +491,7 @@ void NeuralAmpModeler::_BuildVoLumLayout(IGraphics* pGraphics)
       dividers++;
     if (slot > 2)
       dividers++;
-    if (slot > 5)
+    if (slot > 7)
       dividers++;
     return x + slot * colW + dividers * divW;
   };
@@ -511,6 +520,7 @@ void NeuralAmpModeler::_BuildVoLumLayout(IGraphics* pGraphics)
       new VoLumKnobLabelControl(IRECT(cx - 40.f, knobRowTop, cx + 40.f, knobRowTop + 20.f), label), -1, group);
     auto* knob = new VoLumDialKnobControl(
       IRECT(kL, kT, kL + effDiam, kT + effDiam), paramId, "", volumKnobStyle, knobBackgroundBitmap);
+    knob->SetMidiLearn(knobMidiLearn);
     pGraphics->AttachControl(knob, -1, group);
     if (tooltip)
       knob->SetTooltip(tooltip);
@@ -562,9 +572,11 @@ void NeuralAmpModeler::_BuildVoLumLayout(IGraphics* pGraphics)
   drawDivider(knobX(2) + colW, "AMP_KNOBS");
   drawKnobCol(3, "BASS", kToneBass, "", "AMP_KNOBS", false);
   drawKnobCol(4, "MID", kToneMid, "", "AMP_KNOBS", false);
-  drawKnobCol(5, "TREBLE", kToneTreble, "", "AMP_KNOBS", false);
-  drawDivider(knobX(5) + colW, "AMP_KNOBS");
-  drawKnobCol(6, "OUTPUT", kOutputLevel, "dB", "AMP_KNOBS", false);
+  drawKnobCol(5, "MID Hz", kToneMidFreq, "Hz", "AMP_KNOBS", false);
+  drawKnobCol(6, "MID Q", kToneMidQ, "", "AMP_KNOBS", false);
+  drawKnobCol(7, "TREBLE", kToneTreble, "", "AMP_KNOBS", false);
+  drawDivider(knobX(7) + colW, "AMP_KNOBS");
+  drawKnobCol(8, "OUTPUT", kOutputLevel, "dB", "AMP_KNOBS", false);
 
   // SUPPORT AMP KNOBS â€” identical layout to AMP_KNOBS, just bound to support params.
   // Visibility is toggled on lane focus so the user sees one row at a time in the same slots.
@@ -613,9 +625,11 @@ void NeuralAmpModeler::_BuildVoLumLayout(IGraphics* pGraphics)
   drawDivider(knobX(2) + colW, "SUPPORT_AMP_KNOBS");
   drawKnobCol(3, "BASS", kSupportToneBass, "", "SUPPORT_AMP_KNOBS", false);
   drawKnobCol(4, "MID", kSupportToneMid, "", "SUPPORT_AMP_KNOBS", false);
-  drawKnobCol(5, "TREBLE", kSupportToneTreble, "", "SUPPORT_AMP_KNOBS", false);
-  drawDivider(knobX(5) + colW, "SUPPORT_AMP_KNOBS");
-  drawKnobCol(6, "OUTPUT", kSupportOutputLevel, "dB", "SUPPORT_AMP_KNOBS", false);
+  drawKnobCol(5, "MID Hz", kSupportToneMidFreq, "Hz", "SUPPORT_AMP_KNOBS", false);
+  drawKnobCol(6, "MID Q", kSupportToneMidQ, "", "SUPPORT_AMP_KNOBS", false);
+  drawKnobCol(7, "TREBLE", kSupportToneTreble, "", "SUPPORT_AMP_KNOBS", false);
+  drawDivider(knobX(7) + colW, "SUPPORT_AMP_KNOBS");
+  drawKnobCol(8, "OUTPUT", kSupportOutputLevel, "dB", "SUPPORT_AMP_KNOBS", false);
 
   // REVERB KNOBS (Centered)
   const float effectKnobOffset = -38.f;
@@ -667,6 +681,7 @@ void NeuralAmpModeler::_BuildVoLumLayout(IGraphics* pGraphics)
     pGraphics->AttachControl(ageLabel, -1, "DELAY_KNOBS");
     auto* ageKnob = new VoLumDialKnobControl(
       IRECT(kL, knobT, kL + knobDiam, knobT + knobDiam), kDelayAge, "", volumKnobStyle, knobBackgroundBitmap);
+    ageKnob->SetMidiLearn(knobMidiLearn);
     pGraphics->AttachControl(ageKnob, -1, "DELAY_KNOBS");
     ageKnob->SetSelectedForKeyboard(mVolumSelectedKnobParamIdx == kDelayAge);
     auto* ageValue = new VoLumParamValueControl(
@@ -815,19 +830,21 @@ void NeuralAmpModeler::_BuildVoLumLayout(IGraphics* pGraphics)
               "Detune in cents, the same strength at any RATE (CLASSIC: the Juno delay sweep, "
               "0-6 ms). High values go seasick; at the slowest rates the deepest settings are capped.");
   drawKnobCol(3, "TONE", kChorusTone, "%", "CHORUS_KNOBS", true, 5, 1, effectKnobOffset, effectColW,
-              "Low-pass on the wet voice only (3-12 kHz). Counter-clockwise darkens the chorus "
-              "without dulling the dry amp.");
+              "Voice-specific: the four chorus voices low-pass the wet bus (3-12 kHz); PHASER and "
+              "FLANGER set the regeneration; ROTARY sets the horn/drum crossover (200 Hz-2 kHz).");
   drawKnobCol(4, "WIDTH", kChorusWidth, "%", "CHORUS_KNOBS", true, 5, 1, effectKnobOffset, effectColW,
               "How far apart the left and right modulation runs. 0% is mono-safe, 100% is the "
               "widest image. ENSEMBLE: spreads the L/C/R voices; CLEAR: stereo cross-mix.");
   drawKnobCol(5, "MIX", kChorusMix, "%", "CHORUS_KNOBS", true, 5, 1, effectKnobOffset, effectColW,
               "Dry/wet blend. 0% is bit-perfect bypass; on WARPED, 100% is full vibrato with no dry left.");
   IRECT chorusPickerRect(mainCX + 140.f, knobT + 2.f, mainCX + 230.f, knobT + knobDiam + valueH - 2.f);
-  auto* chorusModePicker =
-    new VoLumModePickerControl(chorusPickerRect, kChorusMode, {"CLASSIC", "WARPED", "CLEAR", "ENSEMBLE"});
+  auto* chorusModePicker = new VoLumModePickerControl(
+    chorusPickerRect, kChorusMode, {"CLASSIC", "WARPED", "CLEAR", "ENSEMBLE", "PHASER", "FLANGER", "ROTARY"});
   chorusModePicker->SetTooltip(
     "CLASSIC = Juno-60 stereo sweep | WARPED = tape wow and flutter (MIX 100% = vibrato) | "
-    "CLEAR = Dimension-style wide, mono-clean | ENSEMBLE = 80s tri-stereo rack chorus, L/C/R.");
+    "CLEAR = Dimension-style wide, mono-clean | ENSEMBLE = 80s tri-stereo rack chorus, L/C/R | "
+    "PHASER = 6-stage sweep, TONE = regeneration | FLANGER = short-delay jet, TONE = regeneration | "
+    "ROTARY = horn + drum, TONE = crossover.");
   pGraphics->AttachControl(chorusModePicker, -1, "CHORUS_KNOBS");
 
   float chorusSwX = mainCX - 242.f;
@@ -1261,6 +1278,8 @@ void NeuralAmpModeler::_BuildVoLumLayout(IGraphics* pGraphics)
     // are SwapMidiSoundSlots. There is no insert: switch positions are the numbers.
     settingsPage->SetMidiSoundMapSwap([pPlugin](int a, int b) { pPlugin->_VolumSwapPlaySounds(a, b); });
     settingsPage->SetMidiPickerGroups(&pPlugin->mVolumPlayPickerGroups);
+    settingsPage->SetMidiLearnStatus([pPlugin]() { return pPlugin->_VolumMidiLearnStatusLines(); });
+    settingsPage->SetMidiLearnCancel([pPlugin]() { return pPlugin->_VolumMidiLearnCancelIfArmed(); });
     pPlugin->_VolumRefreshMidiSettingsChrome();
 
     // Pack sits above Settings and below Manage / confirm / name / tuner /
@@ -1751,6 +1770,10 @@ void NeuralAmpModeler::_BuildVoLumLayout(IGraphics* pGraphics)
     if (key.VK == kVK_ESCAPE)
     {
       _ClearVoLumKnobSelection();
+      // An armed MIDI Learn (#40) is backed out before anything else an Esc
+      // would reach: the knob menu is gone by now, so this is the cancel path.
+      if (_VolumMidiLearnCancelIfArmed())
+        return true;
       return false;
     }
     return false;

@@ -242,6 +242,8 @@ void NeuralAmpModeler::_VolumApplyAmpSettings(volum::VoLumAmpSettings& s)
   setParam(kNoiseGateThreshold, s.gateThreshold);
   setParam(kToneBass, s.toneBass);
   setParam(kToneMid, s.toneMid);
+  setParam(kToneMidFreq, s.toneMidFreq);
+  setParam(kToneMidQ, s.toneMidQ);
   setParam(kToneTreble, s.toneTreble);
   setParam(kOutputLevel, s.outputLevel);
   setParam(kNoiseGateActive, s.noiseGateActive ? 1.0 : 0.0);
@@ -258,6 +260,8 @@ void NeuralAmpModeler::_VolumApplyAmpSettings(volum::VoLumAmpSettings& s)
   setParam(kSupportNoiseGateThreshold, s.supportGateThreshold);
   setParam(kSupportToneBass, s.supportToneBass);
   setParam(kSupportToneMid, s.supportToneMid);
+  setParam(kSupportToneMidFreq, s.supportToneMidFreq);
+  setParam(kSupportToneMidQ, s.supportToneMidQ);
   setParam(kSupportToneTreble, s.supportToneTreble);
   setParam(kSupportOutputLevel, s.supportOutputLevel);
   setParam(kSupportNoiseGateActive, s.supportNoiseGateActive ? 1.0 : 0.0);
@@ -354,12 +358,16 @@ void NeuralAmpModeler::_VolumApplyDspCaches()
   _SetSupportOutputGain();
   if (mToneStack)
   {
+    mToneStack->SetParam("middleFreq", GetParam(kToneMidFreq)->Value());
+    mToneStack->SetParam("middleQ", GetParam(kToneMidQ)->Value());
     mToneStack->SetParam("bass", GetParam(kToneBass)->Value());
     mToneStack->SetParam("middle", GetParam(kToneMid)->Value());
     mToneStack->SetParam("treble", GetParam(kToneTreble)->Value());
   }
   if (mSupportToneStack)
   {
+    mSupportToneStack->SetParam("middleFreq", GetParam(kSupportToneMidFreq)->Value());
+    mSupportToneStack->SetParam("middleQ", GetParam(kSupportToneMidQ)->Value());
     mSupportToneStack->SetParam("bass", GetParam(kSupportToneBass)->Value());
     mSupportToneStack->SetParam("middle", GetParam(kSupportToneMid)->Value());
     mSupportToneStack->SetParam("treble", GetParam(kSupportToneTreble)->Value());
@@ -389,6 +397,9 @@ bool NeuralAmpModeler::_VolumSaveSettingsToFile(int lockTimeoutMs)
   // channel field in its instance settings equivalent.
   j["midiCh"] = mVolumMidiChannel.load();
   j["midiRecallCc"] = mVolumMidiRecallCc.load();
+  // MIDI Learn (#40): the standalone has no DAW chunk, so the instance's CC
+  // bindings persist here; plugins carry theirs in the chunk id tail instead.
+  j["midiLearn"] = volum::MidiLearnToJson(mVolumMidiLearnMap);
   j["volumUiMode"] = volum::UiModeToString(mVolumUiMode);
   j[volum::kBuildTipSeenKey] = mVolumBuildTipSeen;
   // PLAY cursor: the DAW chunk already carries lastPlaySlot; standalone has no
@@ -550,6 +561,10 @@ void NeuralAmpModeler::_VolumLoadSettingsFromFile()
     mVolumUiMode = volum::UiModeFromMachineSettings(true, j, mVolumUiMode);
     mVolumMidiChannel.store(volum::MidiChannelFromMachineSettings(true, j, mVolumMidiChannel.load()));
     mVolumMidiRecallCc.store(volum::MidiRecallCcFromMachineSettings(true, j, mVolumMidiRecallCc.load()));
+    // MIDI Learn (#40): absent on older files -> the map stays empty. Plugins
+    // skip this like the other per-instance keys; the project chunk owns theirs.
+    if (j.contains("midiLearn"))
+      volum::MidiLearnFromJson(j["midiLearn"], mVolumMidiLearnMap);
     mVolumLastRecalledPlaySlot = volum::LastPlaySlotFromMachineSettings(true, j, mVolumLastRecalledPlaySlot);
     // Plugins skip this: the host project owns kOutputMode, and a new insert
     // starts at the param default rather than at the standalone's choice.

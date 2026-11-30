@@ -1119,6 +1119,10 @@ public:
 
   bool ConsumeEscape()
   {
+    // An armed MIDI Learn is the shallowest thing to back out of: Esc cancels
+    // the arm before it pops the Sound picker or closes the page.
+    if (mMidiLearnCancelCb && mMidiLearnCancelCb())
+      return true;
     if (auto* map = GetNamedChild(mControlNames.midiSoundMap))
       return map->As<VoLumMidiFootswitchControl>()->ConsumeEscape();
     return false;
@@ -1397,6 +1401,11 @@ public:
     // a guitarist wants.
     const IRECT channelCard = rest.ReduceFromTop(134.f);
     (void)rest.ReduceFromTop(14.f);
+    // MIDI Learn (#40): a status strip, not an editor. Arming and clearing live
+    // on the knobs' right-click menu, where the player already is; this card
+    // answers "is anything armed, and what is bound". Four status lines fit.
+    const IRECT learnCard = rest.ReduceFromTop(92.f);
+    (void)rest.ReduceFromTop(14.f);
     const IRECT mapCard = rest;
 
     {
@@ -1408,6 +1417,11 @@ public:
       const IRECT ccR(channelR.R + gap, cardBody.T, cardBody.R, cardBody.B);
       _Reg(kTabMidi, AddNamedChildControl(new VoLumMidiChannelControl(channelR), mControlNames.midiControl));
       _Reg(kTabMidi, AddNamedChildControl(new VoLumMidiRecallCcControl(ccR), mControlNames.midiRecallCc));
+    }
+    {
+      const IRECT cardBody = _AddCard(kTabMidi, learnCard, "MIDI learn", mControlNames.midiLearnGroupFrame,
+                                      mControlNames.midiLearnSection, EAlign::Near);
+      _Reg(kTabMidi, AddNamedChildControl(new VoLumMidiLearnStatusControl(cardBody), mControlNames.midiLearnStatus));
     }
     {
       const IRECT cardBody = _AddCard(kTabMidi, mapCard, "What each program number plays",
@@ -1608,6 +1622,18 @@ public:
     _ApplyMidiWiring();
   }
 
+  // MIDI Learn (#40): the tab's status strip reads live state from the plugin
+  // on every draw (see VoLumMidiLearnStatusControl).
+  void SetMidiLearnStatus(VoLumMidiLearnStatusControl::StatusLinesFn status)
+  {
+    mMidiLearnStatusCb = std::move(status);
+    _ApplyMidiWiring();
+  }
+
+  // Esc cancels an armed learn first; the callback returns true when an arm
+  // was actually open, so the picker/page below it still gets its own chance.
+  void SetMidiLearnCancel(std::function<bool()> cancel) { mMidiLearnCancelCb = std::move(cancel); }
+
   void SetMidiChannel(int channel)
   {
     if (auto* midi = GetNamedChild(mControlNames.midiControl))
@@ -1648,6 +1674,8 @@ private:
   std::function<void()> mOnImportPack;
   VoLumMidiChannelControl::ChannelCallback mMidiChannelCb;
   VoLumMidiRecallCcControl::CcCallback mMidiRecallCcCb;
+  VoLumMidiLearnStatusControl::StatusLinesFn mMidiLearnStatusCb;
+  std::function<bool()> mMidiLearnCancelCb;
   VoLumMidiFootswitchControl::AssignCallback mMidiAssign;
   VoLumMidiFootswitchControl::ClearCallback mMidiClear;
   VoLumMidiFootswitchControl::SwapCallback mMidiSwap;
@@ -1674,6 +1702,11 @@ private:
         soundMap->SetSwapCallback(mMidiSwap);
       if (mMidiPickerGroups)
         soundMap->SetPickerGroups(mMidiPickerGroups);
+    }
+    if (auto* learn = GetNamedChild(mControlNames.midiLearnStatus))
+    {
+      if (mMidiLearnStatusCb)
+        learn->As<VoLumMidiLearnStatusControl>()->SetStatusLinesFn(mMidiLearnStatusCb);
     }
   }
 
@@ -1715,8 +1748,11 @@ private:
     const std::string midiSection = "MidiSection";
     const std::string midiControl = "MidiControl";
     const std::string midiRecallCc = "MidiRecallCc";
+    const std::string midiLearnStatus = "MidiLearnStatus";
     const std::string midiMapGroupFrame = "MidiMapGroupFrame";
     const std::string midiMapSection = "MidiMapSection";
+    const std::string midiLearnGroupFrame = "MidiLearnGroupFrame";
+    const std::string midiLearnSection = "MidiLearnSection";
     const std::string midiSoundMap = "MidiSoundMap";
     const std::string inputHelp = "InputHelp";
     const std::string audioHint = "AudioHint";

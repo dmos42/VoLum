@@ -3,6 +3,7 @@
 #include <string>
 #include "../AudioDSPTools/dsp/dsp.h"
 #include "../AudioDSPTools/dsp/RecursiveLinearFilter.h"
+#include "VoLumAmpeteCatalog.h"
 
 namespace dsp
 {
@@ -52,6 +53,8 @@ public:
   void SetParam(const std::string name, const double val) override;
 
 protected:
+  void ApplyMidParams();
+
   recursive_linear_filter::LowShelf mToneBass;
   recursive_linear_filter::Peaking mToneMid;
   recursive_linear_filter::HighShelf mToneTreble;
@@ -60,6 +63,11 @@ protected:
   double mBassVal = 5.0;
   double mMiddleVal = 5.0;
   double mTrebleVal = 5.0;
+  // VoLum: variable-Q mid voice. The Q knob is the boost-law anchor; cut
+  // narrows by the legacy 1.5/0.7 ratio so the shipped defaults reproduce the
+  // historical fixed-Q filter bit for bit.
+  double mMiddleFreqVal = volum::kVoLumToneMidFreqDefault;
+  double mMidQVal = volum::kVoLumToneMidQDefault;
 };
 }; // namespace tone_stack
 }; // namespace dsp

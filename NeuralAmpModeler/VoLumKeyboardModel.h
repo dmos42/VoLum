@@ -28,17 +28,19 @@ constexpr int TargetIndex(EVoLumEffectFocus focus, bool supportAmp)
   return 0;
 }
 
-constexpr std::array<int, 6> kMainAmpMonoParams = {
-  kInputLevel, kNoiseGateThreshold, kToneBass, kToneMid, kToneTreble, kOutputLevel,
+constexpr std::array<int, 8> kMainAmpMonoParams = {
+  kInputLevel, kNoiseGateThreshold, kToneBass, kToneMid, kToneMidFreq, kToneMidQ, kToneTreble, kOutputLevel,
 };
 
-constexpr std::array<int, 7> kMainAmpDualParams = {
-  kInputLevel, kNoiseGateThreshold, kToneBass, kToneMid, kToneTreble, kOutputLevel, kMainAmpPan,
+constexpr std::array<int, 9> kMainAmpDualParams = {
+  kInputLevel, kNoiseGateThreshold, kToneBass, kToneMid, kToneMidFreq, kToneMidQ, kToneTreble, kOutputLevel,
+  kMainAmpPan,
 };
 
-constexpr std::array<int, 7> kSupportAmpParams = {
+constexpr std::array<int, 9> kSupportAmpParams = {
   kSupportInputLevel, kSupportNoiseGateThreshold, kSupportToneBass, kSupportToneMid,
-  kSupportToneTreble, kSupportOutputLevel,        kSupportAmpPan,
+  kSupportToneMidFreq, kSupportToneMidQ,           kSupportToneTreble, kSupportOutputLevel,
+  kSupportAmpPan,
 };
 
 constexpr std::array<int, 5> kDelayParams = {
@@ -164,6 +166,8 @@ inline double StepForParam(int paramIdx, bool fine)
     case kReverbPreDelay:
     case kPreNam1MidFreq:
     case kPreNam2MidFreq:
+    case kToneMidFreq:
+    case kSupportToneMidFreq:
     case kPreCompAttack:
     case kPreCompRelease:
     case kTremoloCrossover: return fine ? 1.0 : 5.0;
@@ -190,6 +194,8 @@ inline double StepForParam(int paramIdx, bool fine)
     case kChorusTone:
     case kChorusWidth:
     case kChorusMix:
+    case kToneMidQ:
+    case kSupportToneMidQ:
     case kMainAmpPan:
     case kSupportAmpPan: return fine ? 0.01 : 0.05;
     default: return fine ? 0.1 : 1.0;

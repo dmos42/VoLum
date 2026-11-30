@@ -51,6 +51,7 @@
 #include "VoLumLatencyRequests.h"
 #include "VoLumLatencySnapshot.h"
 #include "VoLumMidi.h"
+#include "VoLumMidiLearn.h"
 #include "VoLumHostKnobMarks.h"
 #include "VoLumModeTransition.h"
 #include "VoLumProcessingPlan.h"
@@ -203,6 +204,13 @@ public:
   void OnUIOpen() override;
   void OnUIClose() override;
   bool OnHostRequestingSupportedViewConfiguration(int width, int height) override { return true; }
+
+  // MIDI Learn (#40), main thread only (editor context menu / settings tab):
+  // arming a parameter that is already bound clears its old binding first, so
+  // re-learning is one gesture instead of learn-then-clear.
+  void VolumMidiLearnArm(int paramIdx);
+  void VolumMidiLearnCancel();
+  bool VolumMidiLearnClearForParam(int paramIdx);
 
   void OnParamChange(int paramIdx) override;
   void OnParamChange(int paramIdx, iplug::EParamSource source, int sampleOffset = -1) override;
@@ -537,6 +545,12 @@ public:
   void _VolumRefreshMidiSettingsChrome();
   void _VolumSetMidiChannel(int channel);
   void _VolumSetMidiRecallCc(int cc);
+  // MIDI Learn (#40): the knob right-click handoff (one set for every knob),
+  // the MIDI tab's status lines, and Esc-cancels-an-arm, which the settings
+  // page and the global key handler both consult.
+  volum::VoLumKnobMidiLearnFns VolumMidiLearnFns();
+  std::vector<std::string> _VolumMidiLearnStatusLines();
+  bool _VolumMidiLearnCancelIfArmed();
   // Save the live scene as a new named preset; returns its bank index (-1 fail).
   // `retargetSlot` is the PLAY switch to point at the result, -1 for none; only
   // _VolumPromptSaveAs may pass one (volum::SaveRetargetsLiveSlot).
@@ -702,6 +716,13 @@ private:
   volum::MidiLatestWinsQueue mVolumMidiQueue;
   std::atomic<int> mVolumMidiChannel{volum::kMidiOmniChannel};
   std::atomic<int> mVolumMidiRecallCc{volum::kMidiRecallCcDefault};
+  // MIDI Learn (#40): the fixed CC->param table the audio thread reads and the
+  // main thread writes, the parameter whose next CC is captured (-1 = off), and
+  // the same capacity-one latest-wins handoff shape as the recall queue, this
+  // one carrying the CC that arrived while an arm was open.
+  volum::MidiLearnMap mVolumMidiLearnMap;
+  std::atomic<int> mVolumMidiLearnArm{-1};
+  volum::MidiLatestWinsQueue mVolumMidiLearnCapture;
   // VoLum: when set, the next main-lane load in OnIdle bypasses the
   // same-path short-circuit so an A2 Lite/Full toggle re-stages the main model
   // even though its file path is unchanged.

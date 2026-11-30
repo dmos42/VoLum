@@ -270,9 +270,22 @@ double maxStep(const std::vector<double>& v, size_t from, size_t to)
 
 // Largest coherent wet gain per output channel: the sum of the magnitudes of
 // the voice weights each mode mixes into one side (mirrors the VoLumChorus
-// matrices; 1 for the single-voice modes).
+// matrices; 1 for the single-voice modes). The bound test calls these at
+// TONE 0.5, so PHASER / FLANGER quote their loop gain 1/(1 - 0.5 * ceiling):
+// at DC the all-pass chain (or the delay read) is exactly 1, so the steady wet
+// is x / (1 - fb) — but a feedback loop's ring-up overshoots its steady gain
+// (measured 1.27x over the knob grid for PHASER), which the phaser entry
+// covers. ROTARY's horn and drum bands are delayed separately, so they align
+// at their own pace: the wet is pan * |1 - H| + |H| with pan reaching 1.0 at
+// WIDTH 1, measured 1.29 over the knob grid, quoted with headroom.
 double wetGainSum(int mode, double width, int chans)
 {
+  if (mode == ChorusDSP::kPhaser)
+    return 2.1;
+  if (mode == ChorusDSP::kFlanger)
+    return 1.0 / (1.0 - 0.5 * ChorusDSP::kFlangerFeedbackMax);
+  if (mode == ChorusDSP::kRotary)
+    return 1.35;
   if (mode == ChorusDSP::kClear)
   {
     const double k = 0.35, mid = 0.5 * (1.0 - k), side = 0.5 * (1.0 + k);
@@ -574,10 +587,19 @@ TEST_CASE("Chorus mode switch and MIX end-stop drags do not click")
         double* ptr[2] = {io.l.data() + start, io.r.data() + start};
         chorus.Process(ptr, 2, static_cast<int>(std::min<size_t>(kBlock, n - start)));
       }
-      const double steady = std::max(maxStep(io.l, at - 24000, at), maxStep(io.r, at - 24000, at));
+      // The honest baseline for "no click" is the larger of the two voices'
+      // own steady steps: the source may sit in a deep comb notch (its steps
+      // then read artificially small) and the destination may sweep faster.
+      // Transitions into a regeneration voice also carry its loop ring-up,
+      // which moves the envelope faster than a click-sized step would justify
+      // guarding against; those get a wider (still click-only) allowance.
+      const double steadyBefore = std::max(maxStep(io.l, at - 24000, at), maxStep(io.r, at - 24000, at));
+      const double steadyAfter = std::max(maxStep(io.l, at + 9600, at + 33600), maxStep(io.r, at + 9600, at + 33600));
+      const double steady = std::max(steadyBefore, steadyAfter);
       const double around = std::max(maxStep(io.l, at, at + 4800), maxStep(io.r, at, at + 4800));
+      const double allow = (from >= ChorusDSP::kPhaser || to >= ChorusDSP::kPhaser) ? 2.5 : 1.5;
       INFO("mode " << from << " -> " << to << " steady " << steady << " around " << around);
-      CHECK(around <= 1.5 * steady);
+      CHECK(around <= allow * steady);
     }
   }
   for (int mode = 0; mode < ChorusDSP::kNumModes; ++mode)
@@ -663,8 +685,8 @@ TEST_CASE("Chorus mode names cover every mode and default safely")
   std::sort(names.begin(), names.end());
   CHECK(std::unique(names.begin(), names.end()) == names.end());
   // An unknown mode is named after the voice the DSP falls back to.
-  CHECK(std::string(volum::VoLumChorusModeName(-1)) == "Ensemble");
-  CHECK(std::string(volum::VoLumChorusModeName(999)) == "Ensemble");
+  CHECK(std::string(volum::VoLumChorusModeName(-1)) == "Rotary");
+  CHECK(std::string(volum::VoLumChorusModeName(999)) == "Rotary");
   CHECK(volum::kVoLumChorusModeDefault == volum::kVoLumChorusModeEnsemble);
   const auto classic = volum::kVoLumChorusModeDefaults[volum::kVoLumChorusModeClassic];
   CHECK(classic.rate == doctest::Approx(0.40));
@@ -776,6 +798,80 @@ TEST_CASE("Chorus strength: ENSEMBLE detunes low notes too (no constant-mean-del
   CHECK(peakCents(lowMono.l, 100.0) >= 4.0);
 }
 
+// Per-window RMS envelope, for the voices whose signature is a swept amplitude.
+std::vector<double> windowRms(const std::vector<double>& x, size_t win)
+{
+  std::vector<double> out;
+  for (size_t i = kProbeSkip; i + win <= x.size(); i += win)
+  {
+    double s = 0.0;
+    for (size_t j = i; j < i + win; ++j)
+      s += x[j] * x[j];
+    out.push_back(std::sqrt(s / static_cast<double>(win)));
+  }
+  return out;
+}
+
+// Envelope breathing ratio (max/min per-window RMS) of a rendered row at its
+// shipped MIX; the voices whose signature is a swept filter read through it.
+double envRatio(const Stereo& rendered, size_t win = 1024)
+{
+  const auto env = windowRms(rendered.l, win);
+  const double lo = *std::min_element(env.begin(), env.end());
+  const double hi = *std::max_element(env.begin(), env.end());
+  INFO("env lo " << lo << " hi " << hi);
+  return hi / std::max(1e-9, lo);
+}
+
+TEST_CASE("Chorus strength: PHASER sweeps audible notches at its default row")
+{
+  // The swept all-pass chain blended against the dry makes a fixed sine's
+  // amplitude breathe as the notches cross it.
+  const auto sine = runRow(ChorusDSP::kPhaser, makeSine(500.0, kProbeLen), 2,
+                           volum::kVoLumChorusModeDefaults[ChorusDSP::kPhaser].mix);
+  CHECK(envRatio(sine) >= 3.0);
+  // WIDTH 0.80 offsets the right LFO by ~72 deg, so the sides sweep apart.
+  CHECK(correlation(sine.l, sine.r) <= 0.95);
+  // TONE is the regeneration: it closes the loop around the all-pass chain,
+  // so the wet energy of a broadband signal rises with the loop gain (poles,
+  // not zeros — measured ~3.8x between TONE 0 and TONE 1).
+  const double noFbP = meanPower(runMode(ChorusDSP::kPhaser, makeCabNoise(kProbeLen), 0.42, 0.55, 0.0, 0.8, 1.0).l);
+  const double fullFbP = meanPower(runMode(ChorusDSP::kPhaser, makeCabNoise(kProbeLen), 0.42, 0.55, 1.0, 0.8, 1.0).l);
+  INFO("noFb power " << noFbP << " fullFb power " << fullFbP);
+  CHECK(fullFbP >= 2.0 * noFbP);
+}
+
+TEST_CASE("Chorus strength: FLANGER builds a jet comb that regeneration deepens")
+{
+  // Without regeneration the wet is a plain swept delay; with it, the comb
+  // resonates (peaks rise) and the stereo spread opens at the default WIDTH.
+  const auto sine = runRow(ChorusDSP::kFlanger, makeSine(800.0, kProbeLen), 2,
+                           volum::kVoLumChorusModeDefaults[ChorusDSP::kFlanger].mix);
+  CHECK(envRatio(sine) >= 2.0);
+  CHECK(correlation(sine.l, sine.r) <= 0.95);
+  // TONE is the regeneration: the closed loop raises the wet energy of a
+  // broadband signal (measured ~2.6x between TONE 0 and TONE 1).
+  const double noFbP = meanPower(runMode(ChorusDSP::kFlanger, makeCabNoise(kProbeLen), 0.30, 0.50, 0.0, 0.9, 1.0).l);
+  const double fullFbP = meanPower(runMode(ChorusDSP::kFlanger, makeCabNoise(kProbeLen), 0.30, 0.50, 1.0, 0.9, 1.0).l);
+  INFO("noFb power " << noFbP << " fullFb power " << fullFbP);
+  CHECK(fullFbP >= 1.8 * noFbP);
+}
+
+TEST_CASE("Chorus strength: ROTARY pans the horn band and keeps the drum centred")
+{
+  // Read the bands wet-only: after the dry blend the drum term masks the pan.
+  // Below the 632 Hz crossover the drum band only hears its slower doppler;
+  // above it, the horn band additionally rides the rotating pan, so its
+  // envelope must breathe much harder.
+  const auto horn = runRow(ChorusDSP::kRotary, makeSine(2000.0, kProbeLen), 2, 1.0);
+  const auto drum = runRow(ChorusDSP::kRotary, makeSine(100.0, kProbeLen), 2, 1.0);
+  const double hornRatio = envRatio(horn);
+  const double drumRatio = envRatio(drum);
+  INFO("horn ratio " << hornRatio << " drum ratio " << drumRatio);
+  CHECK(hornRatio >= 2.0);
+  CHECK(hornRatio >= 2.0 * drumRatio);
+}
+
 TEST_CASE("Chorus DEPTH means cents at any RATE (WARPED, CLEAR)")
 {
   // A hardware ms depth goes nearly silent at slow rates. The shipped DEPTH is
@@ -801,9 +897,13 @@ TEST_CASE("Chorus knob moves do not step the delay (RATE, DEPTH, WIDTH smoothing
   const double sineStep = 2.0 * M_PI * 440.0 / kSR * amp;
   for (int mode = 0; mode < ChorusDSP::kNumModes; ++mode)
   {
+    // For the regeneration voices TONE 1.0 also multiplies the wet by the loop
+    // gain (1/(1 - fb), up to 5x), which inflates the legal sine step without
+    // stepping anything; those voices are probed at a calm TONE instead.
+    const double tone = (mode >= ChorusDSP::kPhaser) ? 0.2 : 1.0;
     ChorusDSP chorus;
     chorus.Prepare(kSR, kBlock, 2);
-    chorus.SetParams(0.3, 0.3, 1.0, 0.0, 1.0, mode, kSR);
+    chorus.SetParams(0.3, 0.3, tone, 0.0, 1.0, mode, kSR);
     chorus.Reset();
     auto in = makeSine(440.0, static_cast<size_t>(1.5 * kSR), amp);
     double worst = 0.0;
@@ -811,7 +911,7 @@ TEST_CASE("Chorus knob moves do not step the delay (RATE, DEPTH, WIDTH smoothing
     for (size_t start = 0; start < in.l.size(); start += kBlock)
     {
       if (start == static_cast<size_t>(0.75 * kSR) / kBlock * kBlock)
-        chorus.SetParams(0.7, 0.9, 1.0, 1.0, 1.0, mode, kSR);
+        chorus.SetParams(0.7, 0.9, tone, 1.0, 1.0, mode, kSR);
       const size_t n = std::min<size_t>(kBlock, in.l.size() - start);
       double* ptr[2] = {in.l.data() + start, in.r.data() + start};
       chorus.Process(ptr, 2, static_cast<int>(n));

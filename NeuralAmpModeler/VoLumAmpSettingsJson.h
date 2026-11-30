@@ -46,6 +46,10 @@ inline void ReadDualAmpBlock(const nlohmann::json& a, VoLumAmpSettings& s)
   detail::JsonGetClampedDouble(a, "supportGate", s.supportGateThreshold, -100.0, 0.0);
   detail::JsonGetClampedDouble(a, "supportBass", s.supportToneBass, 0.0, 10.0);
   detail::JsonGetClampedDouble(a, "supportMid", s.supportToneMid, 0.0, 10.0);
+  // #42: the variable mid-EQ voice on the SUPPORT lane. Without these, a preset
+  // or scene carrying a non-default support mid freq/Q recalled at the default.
+  detail::JsonGetClampedDouble(a, "supportMidFreq", s.supportToneMidFreq, kVoLumToneMidFreqMin, kVoLumToneMidFreqMax);
+  detail::JsonGetClampedDouble(a, "supportMidQ", s.supportToneMidQ, kVoLumToneMidQMin, kVoLumToneMidQMax);
   detail::JsonGetClampedDouble(a, "supportTreble", s.supportToneTreble, 0.0, 10.0);
   detail::JsonGetClampedDouble(a, "supportOutput", s.supportOutputLevel, -40.0, 10.0);
   detail::JsonGetBool(a, "supportNoiseGate", s.supportNoiseGateActive);
@@ -131,8 +135,8 @@ inline bool AmpSettingsEqual(const VoLumAmpSettings& a, const VoLumAmpSettings& 
   // WriteAmpCoreBlock
   if (!(a.speakerIdx == b.speakerIdx && a.channelIdx == b.channelIdx && a.inputLevel == b.inputLevel
         && a.gateThreshold == b.gateThreshold && a.toneBass == b.toneBass && a.toneMid == b.toneMid
-        && a.toneTreble == b.toneTreble && a.outputLevel == b.outputLevel && a.noiseGateActive == b.noiseGateActive
-        && a.eqActive == b.eqActive))
+        && a.toneMidFreq == b.toneMidFreq && a.toneMidQ == b.toneMidQ && a.toneTreble == b.toneTreble
+        && a.outputLevel == b.outputLevel && a.noiseGateActive == b.noiseGateActive && a.eqActive == b.eqActive))
     return false;
   // PreBlockToJson
   if (!(a.preCompActive == b.preCompActive && a.preCompAmount == b.preCompAmount && a.preCompRatio == b.preCompRatio
@@ -163,7 +167,8 @@ inline bool AmpSettingsEqual(const VoLumAmpSettings& a, const VoLumAmpSettings& 
         && a.supportAmpIdx == b.supportAmpIdx && a.supportSpeakerIdx == b.supportSpeakerIdx
         && a.supportChannelIdx == b.supportChannelIdx && a.supportInputLevel == b.supportInputLevel
         && a.supportGateThreshold == b.supportGateThreshold && a.supportToneBass == b.supportToneBass
-        && a.supportToneMid == b.supportToneMid && a.supportToneTreble == b.supportToneTreble
+        && a.supportToneMid == b.supportToneMid && a.supportToneMidFreq == b.supportToneMidFreq
+        && a.supportToneMidQ == b.supportToneMidQ && a.supportToneTreble == b.supportToneTreble
         && a.supportOutputLevel == b.supportOutputLevel && a.supportNoiseGateActive == b.supportNoiseGateActive
         && a.supportEqActive == b.supportEqActive && a.supportAmpPan == b.supportAmpPan
         && a.supportPolarityInvert == b.supportPolarityInvert && a.supportCustomId == b.supportCustomId

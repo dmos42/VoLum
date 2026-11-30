@@ -1,5 +1,19 @@
 #include "ToneStack.h"
 
+// Recompute the mid peak from the stored knob values. The Q law keeps the
+// historical anchors: boost uses the user Q scaled by 0.7/0.707, cut narrows
+// by 1.5/0.707, so the shipped 0.707 default lands exactly on the fixed 0.7 /
+// 1.5 pair the legacy stack used (bit-identical default renders).
+void dsp::tone_stack::BasicNamToneStack::ApplyMidParams()
+{
+  const double sampleRate = GetSampleRate();
+  const double midGainDB = 3.0 * (mMiddleVal - 5.0); // +/- 15
+  const double midQuality = midGainDB < 0.0 ? mMidQVal * (1.5 / volum::kVoLumToneMidQDefault)
+                                            : mMidQVal * (0.7 / volum::kVoLumToneMidQDefault);
+  recursive_linear_filter::BiquadParams midParams(sampleRate, mMiddleFreqVal, midQuality, midGainDB);
+  mToneMid.SetParams(midParams);
+}
+
 DSP_SAMPLE** dsp::tone_stack::BasicNamToneStack::Process(DSP_SAMPLE** inputs, const int numChannels,
                                                          const int numFrames)
 {
@@ -44,14 +58,17 @@ void dsp::tone_stack::BasicNamToneStack::SetParam(const std::string name, const 
   {
     // HACK: Store for refresh
     mMiddleVal = val;
-    const double sampleRate = GetSampleRate();
-    const double midGainDB = 3.0 * (val - 5.0); // +/- 15
-    // Hey ChatGPT, the middle frequency is 425 Hz!
-    const double midFrequency = 425.0;
-    // Wider EQ on mid bump up to sound less honky.
-    const double midQuality = midGainDB < 0.0 ? 1.5 : 0.7;
-    recursive_linear_filter::BiquadParams midParams(sampleRate, midFrequency, midQuality, midGainDB);
-    mToneMid.SetParams(midParams);
+    ApplyMidParams();
+  }
+  else if (name == "middleFreq")
+  {
+    mMiddleFreqVal = val;
+    ApplyMidParams();
+  }
+  else if (name == "middleQ")
+  {
+    mMidQVal = val;
+    ApplyMidParams();
   }
   else if (name == "treble")
   {

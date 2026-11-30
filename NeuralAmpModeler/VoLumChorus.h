@@ -8,7 +8,7 @@
 // VoLumPitchShifter.h placement). Operates in place on the POST bus, which is
 // stereo in the standalone and on 1-2 / 2-2 tracks and mono on a 1-1 track.
 //
-// Four voices on one shared engine:
+// Seven voices on one shared engine:
 //
 //   - CLASSIC  : Juno-60-style BBD stereo chorus. One voice per side, 1.6 ms
 //                minimum delay, triangle LFO with rounded corners, the right
@@ -33,7 +33,32 @@
 //                the centred dry (centre voice -6 dB), each with its own slow
 //                drift. WIDTH pulls the outer voices toward the centre (0 = all
 //                three centred).
+//   - PHASER   : six first-order all-pass stages per side, swept together by a
+//                sine LFO. DEPTH is the sweep span in octaves (each stage's
+//                corner doubles or halves by that half-span), TONE is the
+//                regeneration fed from the chain output back to its input
+//                (0..0.75; the notch depth knob of a real phaser), WIDTH offsets
+//                the right LFO up to 90 deg. Stage corners sit an octave-ish
+//                apart from 180 Hz to 2 kHz, the guitar-band smear.
+//   - FLANGER  : classic short-delay jet. 2.5 ms base, DEPTH is the sweep in ms
+//                peak-to-peak (0..3, like CLASSIC), TONE is the regeneration
+//                (0..0.8) tapped from the delayed read, WIDTH offsets the right
+//                LFO up to 90 deg. No through-zero: the loop stays stable at any
+//                knob setting because the loop gain is at most the TONE knob.
+//   - ROTARY   : Leslie-style horn + drum. TONE is the crossover (200 Hz..2 kHz,
+//                log) splitting the input; the horn band gets the doppler vibrato
+//                and the rotating pan, the drum band a third of the vibrato at a
+//                slower rotation and a fixed centred level. RATE is the horn
+//                speed; the drum turns at 0.55 x. WIDTH is the stereo spread of
+//                the horn pan (0 = centred, equal sides; 1 = full quadrature).
 //
+// Knob laws per voice (all 0..1): RATE through RateHz, DEPTH through
+// DepthAmount (octaves for PHASER, ms peak-to-peak for CLASSIC/FLANGER, ms peak
+// for ROTARY, cents otherwise), TONE as the voice states above for the three
+// 2026 voices and the shared wet low-pass (ToneHz) for the four chorus voices,
+// WIDTH as the stereo offset, MIX equal-power. The three 2026 voices never
+// ride that shared low-pass (their TONE already has a voice-specific meaning),
+// so their wet bus keeps a fixed 12 kHz ceiling instead.
 // Shared engine: DEPTH is cents of peak detune (except CLASSIC), converted to a
 // delay excursion from the current RATE so the strength is the same at any
 // rate; the excursion is capped at 12 ms, so the deepest settings saturate at
@@ -66,11 +91,14 @@
 namespace volum
 {
 
-inline constexpr int kVoLumChorusModeCount = 4;
+inline constexpr int kVoLumChorusModeCount = 7;
 inline constexpr int kVoLumChorusModeClassic = 0;
 inline constexpr int kVoLumChorusModeWarped = 1;
 inline constexpr int kVoLumChorusModeClear = 2;
 inline constexpr int kVoLumChorusModeEnsemble = 3;
+inline constexpr int kVoLumChorusModePhaser = 4;
+inline constexpr int kVoLumChorusModeFlanger = 5;
+inline constexpr int kVoLumChorusModeRotary = 6;
 // Ships bypassed on ENSEMBLE: the full L/C/R spread is unambiguously "chorus"
 // the moment the card is switched on blind. Only absent keys fall back here;
 // a stored voice always loads as written.
@@ -83,8 +111,11 @@ inline const char* VoLumChorusModeName(int mode)
     case kVoLumChorusModeClassic: return "Classic";
     case kVoLumChorusModeWarped: return "Warped";
     case kVoLumChorusModeClear: return "Clear";
-    case kVoLumChorusModeEnsemble:
-    default: return "Ensemble";
+    case kVoLumChorusModeEnsemble: return "Ensemble";
+    case kVoLumChorusModePhaser: return "Phaser";
+    case kVoLumChorusModeFlanger: return "Flanger";
+    case kVoLumChorusModeRotary:
+    default: return "Rotary";
   }
 }
 
@@ -97,6 +128,9 @@ public:
     kWarped = kVoLumChorusModeWarped,
     kClear = kVoLumChorusModeClear,
     kEnsemble = kVoLumChorusModeEnsemble,
+    kPhaser = kVoLumChorusModePhaser,
+    kFlanger = kVoLumChorusModeFlanger,
+    kRotary = kVoLumChorusModeRotary,
     kNumModes = kVoLumChorusModeCount,
   };
 
@@ -108,8 +142,18 @@ public:
   }
   // Peak detune in cents; for CLASSIC the delay sweep in ms peak-to-peak.
   static double DepthAmount(int mode, double knob) { return _Tuning(mode).depthMax * _Clamp01(knob); }
-  static bool DepthIsSweepMs(int mode) { return _SanitizeMode(mode) == kClassic; }
+  static bool DepthIsSweepMs(int mode)
+  {
+    const int m = _SanitizeMode(mode);
+    return m == kClassic || m == kFlanger;
+  }
   static double ToneHz(double knob) { return kToneMinHz * std::pow(kToneMaxHz / kToneMinHz, _Clamp01(knob)); }
+  // ROTARY's TONE: the horn/drum crossover, 200 Hz..2 kHz log (tremolo's law).
+  static double CrossoverHz(double knob) { return 200.0 * std::pow(10.0, _Clamp01(knob)); }
+  // PHASER / FLANGER TONE: the regeneration ceiling. The loop gain is at most
+  // the TONE knob, so either ceiling keeps the loop stable at any setting.
+  static constexpr double kPhaserFeedbackMax = 0.75;
+  static constexpr double kFlangerFeedbackMax = 0.8;
 
   void Prepare(double sampleRate, int /*maxBlockSize*/, int /*numChannels*/)
   {
@@ -150,6 +194,15 @@ public:
     for (auto& line : mLine)
       std::fill(line.begin(), line.end(), 0.0);
     mWrite = 0;
+    // Loop / filter continuation state belongs to the line, not the voice: a
+    // mode switch keeps it (so the flanger's ring-up and the rotary's crossover
+    // do not restart audibly), and only a line wipe clears it.
+    for (int c = 0; c < 2; ++c)
+    {
+      mRotLpY[c] = 0.0;
+      mFbState[c] = 0.0;
+      mPhFb[c] = 0.0;
+    }
     mRateS = mRateT;
     mDepthS = mDepthT;
     mToneS = mToneT;
@@ -194,8 +247,11 @@ public:
         case kClassic: _RunClassic(ch, chans, n); break;
         case kWarped: _RunWarped(ch, chans, n); break;
         case kClear: _RunClear(ch, chans, n); break;
-        case kEnsemble:
-        default: _RunEnsemble(ch, chans, n); break;
+        case kEnsemble: _RunEnsemble(ch, chans, n); break;
+        case kPhaser: _RunPhaser(ch, chans, n); break;
+        case kFlanger: _RunFlanger(ch, chans, n); break;
+        case kRotary:
+        default: _RunRotary(ch, chans, n); break;
       }
       _FlushState();
       mFramesProcessed += static_cast<uint64_t>(n);
@@ -221,6 +277,9 @@ private:
       {0.20, 6.0, 50.0, 5.0, 0.0, 1.5, 4.0}, // WARPED: tape wow, busy drift
       {0.10, 2.0, 20.0, 7.5, 80.0, 4.0, 9.0}, // CLEAR: Dimension, 80 Hz wet HPF
       {0.15, 3.0, 25.0, 5.5, 90.0, 3.0, 7.0}, // ENSEMBLE: tri-stereo rack
+      {0.05, 8.0, 2.5, 1.6, 0.0, 4.0, 8.0}, // PHASER: depthMax = sweep span, octaves
+      {0.05, 6.0, 3.0, 2.5, 0.0, 4.0, 8.0}, // FLANGER: depthMax = sweep, ms p-p
+      {0.20, 7.0, 1.0, 1.5, 0.0, 4.0, 8.0}, // ROTARY: depthMax = doppler, ms peak
     };
     return kTuning[_SanitizeMode(mode)];
   }
@@ -343,6 +402,11 @@ private:
   static constexpr double kDuckDownSec = 0.0013;
   static constexpr double kDuckUpSec = 0.01;
   static constexpr double kWarpedFlutterHz = 9.3;
+  // PHASER: stage count and per-stage corner spacing (geometric 180 Hz upward).
+  static constexpr int kPhaserStages = 6;
+  static constexpr double kPhaserStageHz[6] = {180.0, 270.0, 405.0, 610.0, 915.0, 1370.0};
+  // ROTARY: the drum turns this fraction of the horn speed.
+  static constexpr double kRotaryDrumRatio = 0.55;
   static constexpr double kClearCross = 0.35; // Dimension-style share of the opposite voice
   static constexpr double kEnsembleBaseMs[3] = {7.0, 5.5, 8.5}; // L, C, R voices
   // Centre voice level against the outer ones (-6 dB). It shares the centre
@@ -353,6 +417,21 @@ private:
   static constexpr double kEnsembleMono[3] = {1.0, 0.5, 0.35};
 
   static double _EnsembleNorm() { return 1.0 / std::sqrt(1.0 + 0.5 * kEnsembleCentre * kEnsembleCentre); }
+
+  // First-order all-pass coefficient for a corner frequency: the chain is
+  // y -> a*(y - y1) + x1, whose phase is -2*atan(tan(w/2)*(1-a)/(1+a)), so the
+  // -90 deg point sits at f when a = (t - 1)/(t + 1), t = tan(pi f / fs).
+  // Clamped well away from the Nyquist singularity.
+  double _PhaserCoef(double hz) const
+  {
+    const double f = std::clamp(hz, 20.0, 0.45 * mSampleRate);
+    const double t = std::tan(M_PI * f / mSampleRate);
+    return (t - 1.0) / (1.0 + t);
+  }
+  static double _PhaserStageHz(int stage)
+  {
+    return kPhaserStageHz[std::clamp(stage, 0, kPhaserStages - 1)];
+  }
   static double _EnsembleMonoNorm()
   {
     return 1.0
@@ -402,6 +481,13 @@ private:
       mZ1[c] = mZ2[c] = 0.0;
       mHpX[c] = mHpY[c] = 0.0;
     }
+    for (int s = 0; s < kPhaserStages; ++s)
+      for (int c = 0; c < 2; ++c)
+      {
+        mPhT[s][c] = _PhaserCoef(_PhaserStageHz(s));
+        mPhA[s][c] = mPhD[s][c] = 0.0;
+        mPhX1[s][c] = mPhY1[s][c] = 0.0;
+      }
     mSnapVoice = true;
   }
 
@@ -450,7 +536,10 @@ private:
     mDuckLevel = duck;
 
     const bool snapVoice = snap || mSnapVoice;
-    _SetTone(ToneHz(mToneS));
+    // The four chorus voices ride TONE as their wet low-pass. PHASER / FLANGER
+    // / ROTARY use TONE for regeneration or the crossover, so their wet bus
+    // keeps the fixed 12 kHz ceiling instead of sweeping with the knob.
+    _SetTone(mMode <= kEnsemble ? ToneHz(mToneS) : kToneMaxHz);
     const double hpf = _Tuning(mMode).hpfHz;
     mHpA = (hpf > 0.0) ? std::exp(-2.0 * M_PI * hpf / mSampleRate) : 0.0;
 
@@ -510,7 +599,6 @@ private:
         break;
       }
       case kEnsemble:
-      default:
       {
         mLfo.SetHz(rateHz, mSampleRate);
         const double excursion = _SineExcursion(depth, rateHz);
@@ -527,6 +615,54 @@ private:
         mRamp[5].To(mDrift[0].Advance(dt), invN, snapVoice);
         mRamp[6].To(mDrift[1].Advance(dt), invN, snapVoice);
         mRamp[7].To(mDrift[2].Advance(dt), invN, snapVoice);
+        break;
+      }
+      case kPhaser:
+      {
+        mLfo.SetHz(rateHz, mSampleRate);
+        mRamp[0].To(depth, invN, snapVoice); // sweep span, octaves
+        mRamp[1].To(kPhaserFeedbackMax * mToneS, invN, snapVoice); // regeneration
+        const double theta = mWidthS * M_PI * 0.5;
+        mRamp[2].To(std::cos(theta), invN, snapVoice);
+        mRamp[3].To(std::sin(theta), invN, snapVoice);
+        // Stage corners swept together by 2^(+/- span/2 * p); targets per stage
+        // per side are ramped per sample inside _RunPhaser.
+        const double pL = mLfo.s;
+        const double pR = mLfo.s * std::cos(theta) + mLfo.c * std::sin(theta);
+        for (int s = 0; s < kPhaserStages; ++s)
+        {
+          mPhT[s][0] = _PhaserCoef(_PhaserStageHz(s) * std::pow(2.0, 0.5 * mRamp[0].v * pL));
+          mPhT[s][1] = _PhaserCoef(_PhaserStageHz(s) * std::pow(2.0, 0.5 * mRamp[0].v * pR));
+          for (int c = 0; c < 2; ++c)
+            mPhD[s][c] = snapVoice ? 0.0 : (mPhT[s][c] - mPhA[s][c]) * invN;
+        }
+        break;
+      }
+      case kFlanger:
+      {
+        mLfo.SetHz(rateHz, mSampleRate);
+        const double base = std::max(_Tuning(kFlanger).baseMs * ms, kMinDelayMs * ms);
+        const double excursion = 0.5 * depth * ms; // depth is ms peak-to-peak, like CLASSIC
+        mRamp[0].To(base, invN, snapVoice);
+        mRamp[1].To(excursion, invN, snapVoice);
+        mRamp[2].To(kFlangerFeedbackMax * mToneS, invN, snapVoice);
+        const double theta = mWidthS * M_PI * 0.5;
+        mRamp[3].To(std::cos(theta), invN, snapVoice);
+        mRamp[4].To(std::sin(theta), invN, snapVoice);
+        break;
+      }
+      case kRotary:
+      default:
+      {
+        mLfo.SetHz(rateHz, mSampleRate);
+        mFlutter[0].SetHz(rateHz * kRotaryDrumRatio, mSampleRate);
+        mRamp[0].To(depth * ms, invN, snapVoice); // horn doppler, ms peak
+        mRamp[1].To(0.3 * depth * ms, invN, snapVoice); // drum doppler
+        const double theta = mWidthS * M_PI * 0.5;
+        mRamp[2].To(std::cos(theta), invN, snapVoice);
+        mRamp[3].To(std::sin(theta), invN, snapVoice);
+        const double fc = std::min(CrossoverHz(mToneS), 0.45 * mSampleRate);
+        mRamp[4].To(1.0 - std::exp(-2.0 * M_PI * fc / mSampleRate), invN, snapVoice); // one-pole LP
         break;
       }
     }
@@ -765,6 +901,114 @@ private:
     }
   }
 
+  void _RunPhaser(double* const* ch, int chans, int n)
+  {
+    for (int i = 0; i < n; ++i)
+    {
+      const FrameGains g = _TickGains();
+      _WriteInputs(ch, chans, i);
+      mLfo.Tick();
+      mRamp[0].Tick(); // the sweep span glides into _BeginSubBlock's stage targets
+      const double fb = mRamp[1].Tick();
+      for (int c = 0; c < chans; ++c)
+      {
+        double y = _Flush(ch[c][i]) + mPhFb[c];
+        for (int s = 0; s < kPhaserStages; ++s)
+        {
+          mPhA[s][c] += mPhD[s][c];
+          const double a = mPhA[s][c];
+          const double x1 = mPhX1[s][c], y1 = mPhY1[s][c];
+          const double out = a * (y - y1) + x1;
+          mPhX1[s][c] = y;
+          mPhY1[s][c] = _Flush(out);
+          y = out;
+        }
+        mPhFb[c] = fb * _Flush(y);
+        _Emit(ch[c][i], c, y, g);
+      }
+      _Advance();
+    }
+  }
+
+  void _RunFlanger(double* const* ch, int chans, int n)
+  {
+    for (int i = 0; i < n; ++i)
+    {
+      const double centre = mRamp[0].Tick();
+      const double excursion = mRamp[1].Tick();
+      const double fb = mRamp[2].Tick();
+      const double cosW = mRamp[3].Tick();
+      const double sinW = mRamp[4].Tick();
+      const FrameGains g = _TickGains();
+      // The regeneration feeds the delay line's input, not the dry path: add it
+      // in place for the write, then restore the samples for the dry blend.
+      const double dryL = ch[0][i];
+      const double dryR = (chans > 1) ? ch[1][i] : dryL;
+      ch[0][i] = _Flush(dryL + mFbState[0]);
+      if (chans > 1)
+        ch[1][i] = _Flush(dryR + mFbState[1]);
+      _WriteInputs(ch, chans, i);
+      ch[0][i] = dryL;
+      if (chans > 1)
+        ch[1][i] = dryR;
+      mLfo.Tick();
+      const double lfoR = mLfo.s * cosW + mLfo.c * sinW;
+      const double wetL = _Read(0, centre + excursion * mLfo.s);
+      const double wetR = (chans > 1) ? _Read(1, centre + excursion * lfoR) : wetL;
+      mFbState[0] = fb * wetL;
+      mFbState[1] = fb * wetR;
+      _Emit(ch[0][i], 0, _TapeSat(wetL), g);
+      if (chans > 1)
+        _Emit(ch[1][i], 1, _TapeSat(wetR), g);
+      _Advance();
+    }
+  }
+
+  void _RunRotary(double* const* ch, int chans, int n)
+  {
+    const double base = std::max(_Tuning(kRotary).baseMs * mSampleRate * 0.001, kMinDelayMs * mSampleRate * 0.001);
+    for (int i = 0; i < n; ++i)
+    {
+      const double dopplerH = mRamp[0].Tick();
+      const double dopplerD = mRamp[1].Tick();
+      const double cosW = mRamp[2].Tick();
+      const double sinW = mRamp[3].Tick();
+      const double lpK = mRamp[4].Tick();
+      const FrameGains g = _TickGains();
+      // The crossover splits BEFORE the lines: the horn delays carry the high
+      // band and the drum line the mono low band, so each read is one band of
+      // the signal and never the product of two audio signals (a Leslie sums
+      // its delayed bands; multiplying them would be a ring modulator).
+      const double l = _Flush(ch[0][i]);
+      const double r = (chans > 1) ? _Flush(ch[1][i]) : l;
+      mRotLpY[0] += lpK * (l - mRotLpY[0]);
+      mRotLpY[1] += lpK * (r - mRotLpY[1]);
+      const double lpL = _Flush(mRotLpY[0]);
+      const double lpR = _Flush(mRotLpY[1]);
+      const size_t w = static_cast<size_t>(mWrite);
+      mLine[0][w] = _Flush(l - lpL);
+      mLine[1][w] = _Flush(r - lpR);
+      mLine[2][w] = 0.5 * (lpL + lpR);
+      mLfo.Tick();
+      mFlutter[0].Tick();
+      const double lfoR = mLfo.s * cosW + mLfo.c * sinW;
+      const double dHornL = base + dopplerH * mLfo.s;
+      const double dHornR = base + dopplerH * lfoR;
+      const double dDrum = base + dopplerD * mFlutter[0].s;
+      // Horn pan: centred at WIDTH 0 (both sides at cos(pi/4)), full quadrature
+      // sweep at WIDTH 1. cos is the rotation; the drum carries no pan.
+      const double panL = std::cos(M_PI * 0.25 + M_PI * 0.25 * mLfo.s * mWidthS);
+      const double panR = std::cos(M_PI * 0.25 - M_PI * 0.25 * mLfo.s * mWidthS);
+      const double hornL = _Read(0, dHornL);
+      const double hornR = (chans > 1) ? _Read(1, dHornR) : hornL;
+      const double drum = _Read(2, dDrum);
+      _Emit(ch[0][i], 0, hornL * panL + drum, g);
+      if (chans > 1)
+        _Emit(ch[1][i], 1, hornR * panR + drum, g);
+      _Advance();
+    }
+  }
+
   double mSampleRate = 48000.0;
   int mMode = kVoLumChorusModeDefault;
   int mModeTarget = kVoLumChorusModeDefault;
@@ -798,6 +1042,19 @@ private:
   double mHpA = 0.0;
   double mHpX[2] = {0.0, 0.0};
   double mHpY[2] = {0.0, 0.0};
+
+  // PHASER: per-stage per-side all-pass coefficient (target + ramped current),
+  // chain state, and the regeneration feedback.
+  double mPhT[kPhaserStages][2] = {};
+  double mPhA[kPhaserStages][2] = {};
+  double mPhD[kPhaserStages][2] = {};
+  double mPhX1[kPhaserStages][2] = {};
+  double mPhY1[kPhaserStages][2] = {};
+  double mPhFb[2] = {};
+  // FLANGER: regeneration tapped from the delayed read.
+  double mFbState[2] = {};
+  // ROTARY: one-pole crossover state per side (horn band = in - lp).
+  double mRotLpY[2] = {};
   double mMinRead = 1e300;
   uint64_t mFramesProcessed = 0;
   uint64_t mModeSwitchFrame = 0;

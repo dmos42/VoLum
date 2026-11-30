@@ -101,6 +101,9 @@ struct VoLumEffectSettings
     kVoLumChorusModeDefaults[1],
     kVoLumChorusModeDefaults[2],
     kVoLumChorusModeDefaults[3],
+    kVoLumChorusModeDefaults[4],
+    kVoLumChorusModeDefaults[5],
+    kVoLumChorusModeDefaults[6],
   };
 
   bool delayActive = false;
@@ -138,6 +141,8 @@ inline void WriteDualAmpUserSettings(nlohmann::json& a, const VoLumAmpSettings& 
   a["supportGate"] = s.supportGateThreshold;
   a["supportBass"] = s.supportToneBass;
   a["supportMid"] = s.supportToneMid;
+  a["supportMidFreq"] = s.supportToneMidFreq;
+  a["supportMidQ"] = s.supportToneMidQ;
   a["supportTreble"] = s.supportToneTreble;
   a["supportOutput"] = s.supportOutputLevel;
   a["supportNoiseGate"] = s.supportNoiseGateActive;
@@ -160,7 +165,8 @@ inline bool HasDualAmpUserSettings(const nlohmann::json& j)
   static constexpr const char* kDualKeys[] = {
     "dualAmpActive",    "dualAmpRoute",   "mainAmpPan",    "supportAmp",
     "supportSpeaker",   "supportChannel", "supportInput",  "supportGate",
-    "supportBass",      "supportMid",     "supportTreble", "supportOutput",
+    "supportBass",      "supportMid",     "supportMidFreq", "supportMidQ",
+    "supportTreble",    "supportOutput",
     "supportNoiseGate", "supportEq",      "supportPan",    "supportPolarityInvert",
   };
 
@@ -628,6 +634,8 @@ inline void WriteAmpCoreBlock(nlohmann::json& a, const VoLumAmpSettings& s)
   a["gate"] = s.gateThreshold;
   a["bass"] = s.toneBass;
   a["mid"] = s.toneMid;
+  a["midFreq"] = s.toneMidFreq;
+  a["midQ"] = s.toneMidQ;
   a["treble"] = s.toneTreble;
   a["output"] = s.outputLevel;
   a["noiseGate"] = s.noiseGateActive;
@@ -692,6 +700,8 @@ inline bool ReadAmpCoreBlock(const nlohmann::json& a, VoLumAmpSettings& s)
   dbl("gate", s.gateThreshold, -100.0, 0.0, d.gateThreshold);
   dbl("bass", s.toneBass, 0.0, 10.0, d.toneBass);
   dbl("mid", s.toneMid, 0.0, 10.0, d.toneMid);
+  dbl("midFreq", s.toneMidFreq, kVoLumToneMidFreqMin, kVoLumToneMidFreqMax, d.toneMidFreq);
+  dbl("midQ", s.toneMidQ, kVoLumToneMidQMin, kVoLumToneMidQMax, d.toneMidQ);
   dbl("treble", s.toneTreble, 0.0, 10.0, d.toneTreble);
   dbl("output", s.outputLevel, -40.0, 10.0, d.outputLevel);
   b("noiseGate", s.noiseGateActive, d.noiseGateActive);
@@ -715,6 +725,8 @@ inline bool ReadDualAmpUserSettings(const nlohmann::json& a, VoLumAmpSettings& s
   detail::JsonGetClampedDouble(a, "supportGate", s.supportGateThreshold, -100.0, 0.0);
   detail::JsonGetClampedDouble(a, "supportBass", s.supportToneBass, 0.0, 10.0);
   detail::JsonGetClampedDouble(a, "supportMid", s.supportToneMid, 0.0, 10.0);
+  detail::JsonGetClampedDouble(a, "supportMidFreq", s.supportToneMidFreq, kVoLumToneMidFreqMin, kVoLumToneMidFreqMax);
+  detail::JsonGetClampedDouble(a, "supportMidQ", s.supportToneMidQ, kVoLumToneMidQMin, kVoLumToneMidQMax);
   detail::JsonGetClampedDouble(a, "supportTreble", s.supportToneTreble, 0.0, 10.0);
   detail::JsonHealDouble(a, "supportOutput", s.supportOutputLevel, -40.0, 10.0, d.supportOutputLevel, healed);
   detail::JsonGetBool(a, "supportNoiseGate", s.supportNoiseGateActive);

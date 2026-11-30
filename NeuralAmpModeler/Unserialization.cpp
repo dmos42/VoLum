@@ -777,6 +777,9 @@ int NeuralAmpModeler::_UnserializeStateWithKnownVersion(const iplug::IByteChunk&
       auto applyChorusTail = [](const volum::ChorusTail& c, volum::VoLumAmpSettings& s) {
         volum::ApplyChorusTailToSettings(c, s);
       };
+      auto applyToneTail = [](const volum::ToneTail& t, volum::VoLumAmpSettings& s) {
+        volum::ApplyToneTailToSettings(t, s);
+      };
       for (int i = 0; i < volum::kAmpCount; ++i)
       {
         mVolumAmpSettings[i].activeIrId = idTail.perAmpIrId[i];
@@ -788,12 +791,19 @@ int NeuralAmpModeler::_UnserializeStateWithKnownVersion(const iplug::IByteChunk&
         applyTremoloTail(idTail.perAmpTremolo[i], mVolumAmpSettings[i]);
         applyDelayTail(idTail.perAmpDelay[i], mVolumAmpSettings[i]);
         applyChorusTail(idTail.perAmpChorus[i], mVolumAmpSettings[i]);
+        applyToneTail(idTail.perAmpTone[i], mVolumAmpSettings[i]);
       }
       applyPitchTail(idTail.lockedPrePitch, mVolumLiveLockedPre);
       applyTremoloTail(idTail.lockedPostTremolo, mVolumLiveLockedPost);
       applyDelayTail(idTail.lockedPostDelay, mVolumLiveLockedPost);
       mVolumMidiChannel.store(idTail.midiCh);
       mVolumMidiRecallCc.store(idTail.midiRecallCc);
+      // MIDI Learn (#40): the project's bindings replace this instance's - the
+      // chunk is authoritative, and an older tail carries no key, which simply
+      // leaves the (already-defaulted) map empty.
+      mVolumMidiLearnMap.Clear();
+      for (const auto& [cc, paramIdx] : idTail.midiLearn)
+        mVolumMidiLearnMap.Bind(cc, paramIdx);
       applyChorusTail(idTail.lockedPostChorus, mVolumLiveLockedPost);
       mVolumActivePresetId = idTail.activePresetId;
       mVolumUiMode = volum::UiModeFromString(idTail.uiMode);

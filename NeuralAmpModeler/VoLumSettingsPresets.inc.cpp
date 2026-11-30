@@ -269,6 +269,96 @@ void NeuralAmpModeler::_VolumSetMidiRecallCc(int cc)
   _VolumRefreshMidiSettingsChrome();
 }
 
+// MIDI Learn (#40), all main-thread. Arming clears a parameter's old binding
+// first so Bind's one-parameter-one-CC rule accepts the new CC without a
+// separate clear gesture; Cancel leaves the map untouched.
+void NeuralAmpModeler::VolumMidiLearnArm(int paramIdx)
+{
+  if (!volum::VoLumParamIsMidiLearnable(paramIdx))
+    return;
+  const bool replaced = mVolumMidiLearnMap.CcForParam(paramIdx) >= 0;
+  mVolumMidiLearnMap.UnbindParam(paramIdx);
+  mVolumMidiLearnArm.store(paramIdx, std::memory_order_release);
+#ifdef APP_API
+  mVolumSettingsDirty = true;
+#endif
+  VOLUM_LOG("midi", "learn armed for param " + std::to_string(paramIdx)
+                      + (replaced ? " (old binding cleared)" : ""));
+}
+
+void NeuralAmpModeler::VolumMidiLearnCancel()
+{
+  mVolumMidiLearnArm.store(-1, std::memory_order_relaxed);
+}
+
+volum::VoLumKnobMidiLearnFns NeuralAmpModeler::VolumMidiLearnFns()
+{
+  return {[this](int paramIdx) { VolumMidiLearnArm(paramIdx); },
+          [this](int paramIdx) { return VolumMidiLearnClearForParam(paramIdx); },
+          [this](int paramIdx) { return mVolumMidiLearnMap.CcForParam(paramIdx); }};
+}
+
+bool NeuralAmpModeler::_VolumMidiLearnCancelIfArmed()
+{
+  if (mVolumMidiLearnArm.load(std::memory_order_relaxed) < 0)
+    return false;
+  VolumMidiLearnCancel();
+  return true;
+}
+
+bool NeuralAmpModeler::VolumMidiLearnClearForParam(int paramIdx)
+{
+  const bool had = mVolumMidiLearnMap.CcForParam(paramIdx) >= 0;
+  mVolumMidiLearnMap.UnbindParam(paramIdx);
+  if (had)
+  {
+#ifdef APP_API
+    mVolumSettingsDirty = true;
+#endif
+    VOLUM_LOG("midi", "learn cleared for param " + std::to_string(paramIdx));
+  }
+  return had;
+}
+
+// The MIDI tab's learn strip reads live state through this on every draw, so a
+// binding that lands between frames is shown without any explicit refresh, and
+// there is no second copy of the map for the tab to keep in sync.
+std::vector<std::string> NeuralAmpModeler::_VolumMidiLearnStatusLines()
+{
+  std::vector<std::string> lines;
+  const int armed = mVolumMidiLearnArm.load(std::memory_order_relaxed);
+  if (armed >= 0)
+  {
+    std::string name = "param " + std::to_string(armed);
+    if (const IParam* p = GetParam(armed); p && p->GetName()[0] != '\0')
+      name = p->GetName();
+    lines.push_back("LEARN: move a MIDI control to bind " + name);
+    lines.push_back("Esc or the same menu cancels.");
+    return lines;
+  }
+  const auto entries = mVolumMidiLearnMap.Entries();
+  if (entries.empty())
+  {
+    lines.push_back("No MIDI bindings yet.");
+    lines.push_back("Right-click any knob and choose MIDI learn.");
+    return lines;
+  }
+  lines.push_back(std::to_string(entries.size()) + (entries.size() == 1 ? " binding:" : " bindings:"));
+  // The strip is a status read, not the editor: beyond three lines the player
+  // knows the CC anyway and the map itself stays complete.
+  const std::size_t shown = std::min<std::size_t>(entries.size(), 3);
+  for (std::size_t i = 0; i < shown; ++i)
+  {
+    std::string name = "param " + std::to_string(entries[i].second);
+    if (const IParam* p = GetParam(entries[i].second); p && p->GetName()[0] != '\0')
+      name = p->GetName();
+    lines.push_back("CC " + std::to_string(entries[i].first) + " - " + name);
+  }
+  if (entries.size() > shown)
+    lines.push_back("... and " + std::to_string(entries.size() - shown) + " more");
+  return lines;
+}
+
 void NeuralAmpModeler::_VolumRefreshMidiSettingsChrome()
 {
   auto* pGfx = GetUI();

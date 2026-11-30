@@ -29,17 +29,21 @@ TEST_CASE("Restore-reapplied cache list is the expected cached DSP param set")
 {
   // Pin the set so adding a new cached param is a conscious act (extend
   // OnParamChange, _VolumApplyDspCaches, and this list together).
-  CHECK(volum::dsp_cache::kRestoreReappliedCaches.size() == 9);
+  CHECK(volum::dsp_cache::kRestoreReappliedCaches.size() == 13);
 
   std::set<std::string> names;
   for (const char* n : volum::dsp_cache::kRestoreReappliedCaches)
     names.insert(n);
-  CHECK(names.size() == 9); // no duplicates
+  CHECK(names.size() == 13); // no duplicates
 
   CHECK(volum::dsp_cache::IsRestoreReappliedCache("Output"));
   CHECK(volum::dsp_cache::IsRestoreReappliedCache("Input"));
   CHECK(volum::dsp_cache::IsRestoreReappliedCache("SupportOutput"));
   CHECK(volum::dsp_cache::IsRestoreReappliedCache("SupportTreble"));
+  CHECK(volum::dsp_cache::IsRestoreReappliedCache("MidFreq"));
+  CHECK(volum::dsp_cache::IsRestoreReappliedCache("MidQ"));
+  CHECK(volum::dsp_cache::IsRestoreReappliedCache("SupportMidFreq"));
+  CHECK(volum::dsp_cache::IsRestoreReappliedCache("SupportMidQ"));
   CHECK_FALSE(volum::dsp_cache::IsRestoreReappliedCache("DelayMix"));
   CHECK_FALSE(volum::dsp_cache::IsRestoreReappliedCache(nullptr));
 }

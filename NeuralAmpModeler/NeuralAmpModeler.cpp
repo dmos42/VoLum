@@ -51,6 +51,7 @@
 // VoLum: chunk codec, settings I/O, and custom controls (upstream-equivalent file fence)
 #include "VoLumChunkCodec.h"
 #include "VoLumChunkIdTail.h"
+#include "VoLumMidiLearn.h"
 #include "VoLumUserSettingsIO.h"
 #include "VoLumControls.h"
 #include "VoLumCustomUi.h"
@@ -187,6 +188,30 @@ const IVStyle volumPanKnobStyle = volumKnobStyle.WithColor(EVColor::kBG, COLOR_T
 const IVStyle volumPanKnobStyleSupport =
   volumKnobStyleSupport.WithColor(EVColor::kBG, COLOR_TRANSPARENT).WithDrawShadows(false);
 
+// Right-click menu items (standalone menu and the VST3 parameter menu alike;
+// our items are added before any host's, so the chosen index is ours). A knob
+// that is neither learnable nor bound contributes no items and gets no popup.
+inline void VolumKnobMidiLearnMenuItems(const volum::VoLumKnobMidiLearnFns& learn, int paramIdx, IPopupMenu& menu)
+{
+  if (!learn.arm || !volum::VoLumParamIsMidiLearnable(paramIdx))
+    return;
+  menu.AddItem("MIDI learn...");
+  if (learn.ccForParam && learn.ccForParam(paramIdx) >= 0)
+    menu.AddItem("Clear MIDI binding");
+}
+
+// Menu choices land by index: 0 = learn, 1 = clear. A bound knob is always
+// learnable (Bind enforces it), so both items exist together when clear shows.
+inline void VolumKnobMidiLearnMenuChoice(const volum::VoLumKnobMidiLearnFns& learn, int itemSelected, int paramIdx)
+{
+  if (itemSelected < 0 || !learn.arm || !volum::VoLumParamIsMidiLearnable(paramIdx))
+    return;
+  if (itemSelected == 0)
+    learn.arm(paramIdx);
+  else if (itemSelected == 1 && learn.clear)
+    learn.clear(paramIdx);
+}
+
 // Hero-friendly knob: identical interaction to NAMKnobControl (keyboard nudge, value entry,
 // selection ring) but skips the square knob bitmap. Lets the dial sit flush on the hero art.
 class VoLumPanKnobControl : public NAMKnobControl
@@ -229,6 +254,22 @@ public:
     if (IsSelectedForKeyboard())
       g.DrawCircle(accent.WithOpacity(0.8f), cx, cy, widgetRadius + 5.f, nullptr, 1.5f);
   }
+
+  void SetMidiLearn(volum::VoLumKnobMidiLearnFns learn) { mMidiLearn = std::move(learn); }
+
+  // Right-click: MIDI Learn (#40) for this knob's parameter.
+  void CreateContextMenu(IPopupMenu& contextMenu) override
+  {
+    VolumKnobMidiLearnMenuItems(mMidiLearn, GetParamIdx(), contextMenu);
+  }
+
+  void OnContextSelection(int itemSelected) override
+  {
+    VolumKnobMidiLearnMenuChoice(mMidiLearn, itemSelected, GetParamIdx());
+  }
+
+private:
+  volum::VoLumKnobMidiLearnFns mMidiLearn;
 };
 // Layered "modern amp-sim" dial: drop shadow, metallic top-lit body, a hugging
 // value-arc ring with an active-lane glow, tick nubs, and an accent pointer.
@@ -295,6 +336,22 @@ public:
     if (IsSelectedForKeyboard())
       g.DrawCircle(accent.WithOpacity(0.85f), cx, cy, R + 3.f, nullptr, 1.5f);
   }
+
+  void SetMidiLearn(volum::VoLumKnobMidiLearnFns learn) { mMidiLearn = std::move(learn); }
+
+  // Right-click: MIDI Learn (#40) for this knob's parameter.
+  void CreateContextMenu(IPopupMenu& contextMenu) override
+  {
+    VolumKnobMidiLearnMenuItems(mMidiLearn, GetParamIdx(), contextMenu);
+  }
+
+  void OnContextSelection(int itemSelected) override
+  {
+    VolumKnobMidiLearnMenuChoice(mMidiLearn, itemSelected, GetParamIdx());
+  }
+
+private:
+  volum::VoLumKnobMidiLearnFns mMidiLearn;
 };
 
 // kBG transparent (same reason as volumKnobStyle): the slide-switch pill sits on the
@@ -363,6 +420,10 @@ NeuralAmpModeler::NeuralAmpModeler(const InstanceInfo& info)
   GetParam(kInputLevel)->InitGain("Input", 0.0, -20.0, 20.0, 0.1);
   GetParam(kToneBass)->InitDouble("Bass", 5.0, 0.0, 10.0, 0.1);
   GetParam(kToneMid)->InitDouble("Middle", 5.0, 0.0, 10.0, 0.1);
+  GetParam(kToneMidFreq)->InitDouble("MidFreq", volum::kVoLumToneMidFreqDefault, volum::kVoLumToneMidFreqMin,
+                                     volum::kVoLumToneMidFreqMax, 1.0, "Hz");
+  GetParam(kToneMidQ)->InitDouble("MidQ", volum::kVoLumToneMidQDefault, volum::kVoLumToneMidQMin,
+                                  volum::kVoLumToneMidQMax, 0.01);
   GetParam(kToneTreble)->InitDouble("Treble", 5.0, 0.0, 10.0, 0.1);
   GetParam(kOutputLevel)->InitGain("Output", 0.0, -40.0, 10.0, 0.1);
   _SetMuteFloorDbDisplay(GetParam(kOutputLevel));
@@ -454,8 +515,8 @@ NeuralAmpModeler::NeuralAmpModeler(const InstanceInfo& info)
   // VoLumChorus maps them per mode.
   const auto& chorusDefaults = volum::kVoLumChorusModeDefaults[volum::kVoLumChorusModeDefault];
   GetParam(kChorusActive)->InitBool("ChorusActive", false);
-  GetParam(kChorusMode)
-    ->InitEnum("ChorusMode", volum::kVoLumChorusModeDefault, {"Classic", "Warped", "Clear", "Ensemble"});
+  GetParam(kChorusMode)->InitEnum("ChorusMode", volum::kVoLumChorusModeDefault,
+                                  {"Classic", "Warped", "Clear", "Ensemble", "Phaser", "Flanger", "Rotary"});
   GetParam(kChorusRate)->InitDouble("ChorusRate", chorusDefaults.rate, 0.0, 1.0, 0.01);
   GetParam(kChorusDepth)->InitDouble("ChorusDepth", chorusDefaults.depth, 0.0, 1.0, 0.01);
   GetParam(kChorusTone)->InitDouble("ChorusTone", chorusDefaults.tone, 0.0, 1.0, 0.01);
@@ -498,6 +559,10 @@ NeuralAmpModeler::NeuralAmpModeler(const InstanceInfo& info)
   GetParam(kSupportNoiseGateThreshold)->InitGain("SupportThreshold", -80.0, -100.0, 0.0, 0.1);
   GetParam(kSupportToneBass)->InitDouble("SupportBass", 5.0, 0.0, 10.0, 0.1);
   GetParam(kSupportToneMid)->InitDouble("SupportMiddle", 5.0, 0.0, 10.0, 0.1);
+  GetParam(kSupportToneMidFreq)->InitDouble("SupportMidFreq", volum::kVoLumToneMidFreqDefault,
+                                            volum::kVoLumToneMidFreqMin, volum::kVoLumToneMidFreqMax, 1.0, "Hz");
+  GetParam(kSupportToneMidQ)->InitDouble("SupportMidQ", volum::kVoLumToneMidQDefault, volum::kVoLumToneMidQMin,
+                                         volum::kVoLumToneMidQMax, 0.01);
   GetParam(kSupportToneTreble)->InitDouble("SupportTreble", 5.0, 0.0, 10.0, 0.1);
   GetParam(kSupportOutputLevel)->InitGain("SupportOutput", volum::kDualAmpDefaultLaneLevelDb, -40.0, 10.0, 0.1);
   _SetMuteFloorDbDisplay(GetParam(kSupportOutputLevel));
@@ -952,7 +1017,38 @@ void NeuralAmpModeler::ProcessMidiMsg(const IMidiMsg& msg)
 {
   if (const auto slot = volum::DecodeMidiSoundRecall(
         msg, mVolumMidiChannel.load(std::memory_order_relaxed), mVolumMidiRecallCc.load(std::memory_order_relaxed)))
+  {
     mVolumMidiQueue.Enqueue(*slot);
+    return;
+  }
+
+  // MIDI Learn (#40). Sound recall owns the recall CC, so a CC equal to it is
+  // skipped here and a binding on that CC lies dormant until the recall CC
+  // moves. When armed, the first non-recall CC of any kind is offered up as
+  // the capture (latest wins); otherwise a bound CC drives its parameter with
+  // the exact host-automation sequence the VST3 wrapper uses mid-block
+  // (IPlugVST3_ProcessorBase.cpp): SetNormalized -> OnParamChange(kHost) ->
+  // SendParameterValueFromDelegate, so the DSP, the editor and the host's
+  // last-known value all move together from one code path.
+  const int savedChannel = mVolumMidiChannel.load(std::memory_order_relaxed);
+  const auto cc = volum::DecodeMidiLearnCc(msg, savedChannel);
+  if (!cc || *cc == mVolumMidiRecallCc.load(std::memory_order_relaxed))
+    return;
+
+  if (mVolumMidiLearnArm.load(std::memory_order_acquire) >= 0)
+  {
+    mVolumMidiLearnCapture.Enqueue(*cc);
+    return;
+  }
+
+  const int paramIdx = mVolumMidiLearnMap.ParamForCc(*cc);
+  if (paramIdx < 0 || paramIdx >= kNumParams)
+    return;
+
+  const double normalized = static_cast<double>(msg.mData2) / 127.0;
+  GetParam(paramIdx)->SetNormalized(normalized);
+  OnParamChange(paramIdx, EParamSource::kHost, 0);
+  SendParameterValueFromDelegate(paramIdx, normalized, true);
 }
 
 void NeuralAmpModeler::OnIdle()
@@ -1199,6 +1295,27 @@ void NeuralAmpModeler::OnIdle()
     }
   }
 #endif
+  // MIDI Learn capture (#40), after the settings flush so a bind landed this
+  // tick is written by the next one instead of extending the scan between the
+  // dirty flag and its write below. The arm lives on this thread, so the bind
+  // is atomic with respect to every other main-thread mutation of the map; the
+  // audio thread only ever offered a CC number. The capture drains only while
+  // armed: a CC that lands in the same idle as the disarm (learn answered by a
+  // context-menu "clear") is ignored rather than bound to a half-updated arm.
+  if (const int armed = mVolumMidiLearnArm.load(std::memory_order_relaxed); armed >= 0)
+  {
+    if (const auto cc = mVolumMidiLearnCapture.Drain())
+    {
+      if (mVolumMidiLearnMap.Bind(*cc, armed))
+        VOLUM_LOG("midi", "learn: CC " + std::to_string(*cc) + " -> param " + std::to_string(armed));
+      else
+        VOLUM_LOG("midi", "learn: CC " + std::to_string(*cc) + " refused for param " + std::to_string(armed));
+      mVolumMidiLearnArm.store(-1, std::memory_order_relaxed);
+#ifdef APP_API
+      mVolumSettingsDirty = true;
+#endif
+    }
+  }
   if (mVolumCalibrationDefaultsDirty)
   {
     auto& debounce = VolumDebounceFor(this).calibration;
@@ -1399,6 +1516,15 @@ bool NeuralAmpModeler::SerializeState(IByteChunk& chunk) const
     d.division = s.postDelayDivision;
     return d;
   };
+  auto toneTailFromSettings = [](const volum::VoLumAmpSettings& s) {
+    volum::ToneTail t;
+    t.present = true;
+    t.midFreq = s.toneMidFreq;
+    t.midQ = s.toneMidQ;
+    t.supMidFreq = s.supportToneMidFreq;
+    t.supMidQ = s.supportToneMidQ;
+    return t;
+  };
   for (int i = 0; i < volum::kAmpCount; ++i)
   {
     idTail.perAmpIrId[i] = mVolumAmpSettings[i].activeIrId;
@@ -1410,6 +1536,7 @@ bool NeuralAmpModeler::SerializeState(IByteChunk& chunk) const
     idTail.perAmpTremolo[i] = tremoloTailFromSettings(mVolumAmpSettings[i]);
     idTail.perAmpDelay[i] = delayTailFromSettings(mVolumAmpSettings[i]);
     idTail.perAmpChorus[i] = chorusTailFromSettings(mVolumAmpSettings[i]);
+    idTail.perAmpTone[i] = toneTailFromSettings(mVolumAmpSettings[i]);
   }
   if (mVolumPreLocked)
     idTail.lockedPrePitch = pitchTailFromSettings(mVolumLiveLockedPre);
@@ -1422,6 +1549,10 @@ bool NeuralAmpModeler::SerializeState(IByteChunk& chunk) const
   // 1.3.0: the focused custom amp's live knobs travel with the project, not with
   // the shared library. Only ids this instance has actually touched are written.
   idTail.customScenes = mVolumCustomScenes;
+  // MIDI Learn (#40): the instance's CC bindings travel with the project like
+  // every other per-instance reference state; the standalone re-derives them
+  // from the machine settings file instead (see _VolumSaveSettingsToFile).
+  idTail.midiLearn = mVolumMidiLearnMap.Entries();
   volum::PutChunkIdTail(chunk, idTail);
 
   VOLUM_LOG("state", "SerializeState: return ok=" + std::string(ok ? "true" : "false")
@@ -1827,6 +1958,8 @@ void NeuralAmpModeler::OnParamChange(int paramIdx, EParamSource source, int samp
     // Tone stack:
     case kToneBass: mToneStack->SetParam("bass", GetParam(paramIdx)->Value()); break;
     case kToneMid: mToneStack->SetParam("middle", GetParam(paramIdx)->Value()); break;
+    case kToneMidFreq: mToneStack->SetParam("middleFreq", GetParam(paramIdx)->Value()); break;
+    case kToneMidQ: mToneStack->SetParam("middleQ", GetParam(paramIdx)->Value()); break;
     case kToneTreble: mToneStack->SetParam("treble", GetParam(paramIdx)->Value()); break;
     case kSupportToneBass:
       if (mSupportToneStack)
@@ -1835,6 +1968,14 @@ void NeuralAmpModeler::OnParamChange(int paramIdx, EParamSource source, int samp
     case kSupportToneMid:
       if (mSupportToneStack)
         mSupportToneStack->SetParam("middle", GetParam(paramIdx)->Value());
+      break;
+    case kSupportToneMidFreq:
+      if (mSupportToneStack)
+        mSupportToneStack->SetParam("middleFreq", GetParam(paramIdx)->Value());
+      break;
+    case kSupportToneMidQ:
+      if (mSupportToneStack)
+        mSupportToneStack->SetParam("middleQ", GetParam(paramIdx)->Value());
       break;
     case kSupportToneTreble:
       if (mSupportToneStack)
@@ -2090,6 +2231,10 @@ void NeuralAmpModeler::OnParamChangeUI(int paramIdx, EParamSource source)
           c->SetDisabled(!active);
         if (auto* c = pGraphics->GetControlWithParamIdx(kSupportToneMid))
           c->SetDisabled(!active);
+        if (auto* c = pGraphics->GetControlWithParamIdx(kSupportToneMidFreq))
+          c->SetDisabled(!active);
+        if (auto* c = pGraphics->GetControlWithParamIdx(kSupportToneMidQ))
+          c->SetDisabled(!active);
         if (auto* c = pGraphics->GetControlWithParamIdx(kSupportToneTreble))
           c->SetDisabled(!active);
         break;
@@ -2098,6 +2243,10 @@ void NeuralAmpModeler::OnParamChangeUI(int paramIdx, EParamSource source)
         if (auto* c = pGraphics->GetControlWithParamIdx(kToneBass))
           c->SetDisabled(!active);
         if (auto* c = pGraphics->GetControlWithParamIdx(kToneMid))
+          c->SetDisabled(!active);
+        if (auto* c = pGraphics->GetControlWithParamIdx(kToneMidFreq))
+          c->SetDisabled(!active);
+        if (auto* c = pGraphics->GetControlWithParamIdx(kToneMidQ))
           c->SetDisabled(!active);
         if (auto* c = pGraphics->GetControlWithParamIdx(kToneTreble))
           c->SetDisabled(!active);

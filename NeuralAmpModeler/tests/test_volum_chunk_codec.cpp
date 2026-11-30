@@ -1270,6 +1270,64 @@ TEST_CASE("Pitch and chorus tails: absent keys take the shipped defaults, stored
   CHECK(untouched.prePitchSemitones == doctest::Approx(5.0));
 }
 
+TEST_CASE("Tone tail: absent tail lands on the legacy fixed mid, stored values load as written")
+{
+  // A 1.2.x chunk had no mid-EQ voice. Overlaying it must land on the exact
+  // legacy mid (425 Hz / Q 0.707), not keep whatever the live scene held.
+  volum::VoLumAmpSettings live;
+  live.toneMidFreq = 900.0;
+  live.toneMidQ = 4.0;
+  live.supportToneMidFreq = 1200.0;
+  live.supportToneMidQ = 2.0;
+  volum::ToneTail missing;
+  CHECK_FALSE(missing.present);
+  volum::ApplyToneTailToSettings(missing, live);
+  CHECK(live.toneMidFreq == doctest::Approx(volum::kVoLumToneMidFreqDefault));
+  CHECK(live.toneMidQ == doctest::Approx(volum::kVoLumToneMidQDefault));
+  CHECK(live.supportToneMidFreq == doctest::Approx(volum::kVoLumToneMidFreqDefault));
+  CHECK(live.supportToneMidQ == doctest::Approx(volum::kVoLumToneMidQDefault));
+
+  volum::ToneTail written;
+  written.present = true;
+  written.midFreq = 800.0;
+  written.midQ = 3.0;
+  written.supMidFreq = 600.0;
+  written.supMidQ = 1.5;
+  volum::VoLumAmpSettings applied;
+  volum::ApplyToneTailToSettings(written, applied);
+  CHECK(applied.toneMidFreq == doctest::Approx(800.0));
+  CHECK(applied.toneMidQ == doctest::Approx(3.0));
+  CHECK(applied.supportToneMidFreq == doctest::Approx(600.0));
+  CHECK(applied.supportToneMidQ == doctest::Approx(1.5));
+
+  // A partial tail (older writer) falls back to the shipped defaults per key.
+  const auto bare = volum::ToneTailFromJson(nlohmann::json{{"midFreq", 700.0}});
+  CHECK(bare.present);
+  CHECK(bare.midFreq == doctest::Approx(700.0));
+  CHECK(bare.midQ == doctest::Approx(volum::kVoLumToneMidQDefault));
+  CHECK(bare.supMidFreq == doctest::Approx(volum::kVoLumToneMidFreqDefault));
+
+  // Out-of-range values keep the defaults instead of poisoning the biquad.
+  const auto wild = volum::ToneTailFromJson(nlohmann::json{{"midFreq", 9000.0}, {"midQ", 0.0}});
+  CHECK(wild.present);
+  CHECK(wild.midFreq == doctest::Approx(volum::kVoLumToneMidFreqDefault));
+  CHECK(wild.midQ == doctest::Approx(volum::kVoLumToneMidQDefault));
+
+  // The tail round-trips through the per-amp entry codec.
+  volum::ChunkIdTail tail;
+  tail.perAmpTone[0] = written;
+  const auto json = volum::IdTailToJson(tail);
+  CHECK(json["perAmp"][0].contains("tone"));
+  const auto back = volum::IdTailFromJson(json);
+  CHECK(back.perAmpTone[0].present);
+  CHECK(back.perAmpTone[0].midFreq == doctest::Approx(800.0));
+  CHECK(back.perAmpTone[0].supMidQ == doctest::Approx(1.5));
+
+  // An older schema's perAmp entries read with the tone tail absent.
+  const auto oldTail = volum::IdTailFromJson(nlohmann::json{{"v", 6}, {"perAmp", nlohmann::json::array({nlohmann::json::object()})}});
+  CHECK_FALSE(oldTail.perAmpTone[0].present);
+}
+
 // A tremolo/pitch-aware build that predates per-mode memory wrote the effect
 // block WITHOUT a "modes" array (or with a short one). Loading it must seed the
 // missing per-mode snapshots from the ship defaults and never index out of

@@ -190,7 +190,17 @@ struct ChorusModeSnapshot
   double mix = 0.50;
 };
 
-// Ship defaults for the four voices, in mode order. Single source of truth: the
+// Variable-Q mid EQ anchors. 425 Hz / 0.707 reproduce the legacy fixed mid
+// filter exactly: the ToneStack cut law scales the user Q by 1.5/0.707 (cut)
+// or 0.7/0.707 (boost), so the default lands on the historical 1.5 / 0.7 pair.
+inline constexpr double kVoLumToneMidFreqDefault = 425.0;
+inline constexpr double kVoLumToneMidQDefault = 0.707;
+inline constexpr double kVoLumToneMidFreqMin = 200.0;
+inline constexpr double kVoLumToneMidFreqMax = 2000.0;
+inline constexpr double kVoLumToneMidQMin = 0.5;
+inline constexpr double kVoLumToneMidQMax = 8.0;
+
+// Ship defaults for the seven voices, in mode order. Single source of truth: the
 // per-amp scene, the live effect-settings working copy and the chunk id tail all
 // seed from here so a "reset to defaults" lands on the same row everywhere.
 // Knob positions map through ChorusDSP::RateHz / DepthAmount / ToneHz.
@@ -199,6 +209,9 @@ inline constexpr ChorusModeSnapshot kVoLumChorusModeDefaults[kVoLumChorusModeCou
   ChorusModeSnapshot{0.44, 0.36, 0.21, 0.60, 0.50}, // Warped: 0.89 Hz wow, 18 ct, 4.0 kHz
   ChorusModeSnapshot{0.46, 0.40, 0.85, 0.70, 0.50}, // Clear: 0.40 Hz, 8 ct, 9.8 kHz
   ChorusModeSnapshot{0.43, 0.36, 0.75, 1.00, 0.50}, // Ensemble: 0.54 Hz, 9 ct, 8.5 kHz, full L/C/R
+  ChorusModeSnapshot{0.42, 0.55, 0.45, 0.80, 0.50}, // Phaser: 0.34 Hz, 1.4 oct span, regen 0.34, 90 deg
+  ChorusModeSnapshot{0.30, 0.50, 0.55, 0.55, 0.50}, // Flanger: 0.16 Hz, 1.5 ms sweep, regen 0.44, 50 deg
+  ChorusModeSnapshot{0.62, 0.50, 0.50, 0.90, 0.50}, // Rotary: 1.8 Hz horn, 0.5 ms doppler, 632 Hz xover
 };
 
 struct VoLumAmpSettings
@@ -209,6 +222,8 @@ struct VoLumAmpSettings
   double gateThreshold = -80.0;
   double toneBass = 5.0;
   double toneMid = 5.0;
+  double toneMidFreq = kVoLumToneMidFreqDefault;
+  double toneMidQ = kVoLumToneMidQDefault;
   double toneTreble = 5.0;
   double outputLevel = 0.0;
   bool noiseGateActive = true;
@@ -263,6 +278,8 @@ struct VoLumAmpSettings
   double supportGateThreshold = -80.0;
   double supportToneBass = 5.0;
   double supportToneMid = 5.0;
+  double supportToneMidFreq = kVoLumToneMidFreqDefault;
+  double supportToneMidQ = kVoLumToneMidQDefault;
   double supportToneTreble = 5.0;
   double supportOutputLevel = 0.0;
   bool supportNoiseGateActive = true;
@@ -349,6 +366,9 @@ struct VoLumAmpSettings
     kVoLumChorusModeDefaults[1],
     kVoLumChorusModeDefaults[2],
     kVoLumChorusModeDefaults[3],
+    kVoLumChorusModeDefaults[4],
+    kVoLumChorusModeDefaults[5],
+    kVoLumChorusModeDefaults[6],
   };
 
   // 1.2.0 BYO custom-content references (additive, id-based). Both default to

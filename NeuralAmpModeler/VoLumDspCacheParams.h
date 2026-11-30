@@ -25,15 +25,19 @@ namespace dsp_cache
 
 // Stable GetName() strings of the cached params re-applied on every restore.
 // Order is documentation only; the test asserts set membership + count.
-inline constexpr std::array<const char*, 9> kRestoreReappliedCaches = {
-  "Input",      // kInputLevel       -> mInputGain via _SetInputGain
-  "Output",     // kOutputLevel      -> mOutputGain via _SetOutputGain
+inline constexpr std::array<const char*, 13> kRestoreReappliedCaches = {
+  "Input",         // kInputLevel       -> mInputGain via _SetInputGain
+  "Output",        // kOutputLevel      -> mOutputGain via _SetOutputGain
   "SupportOutput", // kSupportOutputLevel -> mSupportOutputGain via _SetSupportOutputGain
-  "Bass",       // kToneBass         -> mToneStack "bass"
-  "Middle",     // kToneMid          -> mToneStack "middle"
-  "Treble",     // kToneTreble       -> mToneStack "treble"
+  "Bass",          // kToneBass         -> mToneStack "bass"
+  "Middle",        // kToneMid          -> mToneStack "middle"
+  "MidFreq",       // kToneMidFreq      -> mToneStack "middleFreq"
+  "MidQ",          // kToneMidQ         -> mToneStack "middleQ"
+  "Treble",        // kToneTreble       -> mToneStack "treble"
   "SupportBass",   // kSupportToneBass   -> mSupportToneStack "bass"
   "SupportMiddle", // kSupportToneMid    -> mSupportToneStack "middle"
+  "SupportMidFreq", // kSupportToneMidFreq -> mSupportToneStack "middleFreq"
+  "SupportMidQ",   // kSupportToneMidQ   -> mSupportToneStack "middleQ"
   "SupportTreble", // kSupportToneTreble -> mSupportToneStack "treble"
 };
 

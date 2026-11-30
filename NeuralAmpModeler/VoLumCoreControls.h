@@ -124,14 +124,19 @@ public:
   void Draw(IGraphics& g) override
   {
     int selected = static_cast<int>(GetValue() * (mModes.size() - 1));
-    float itemH = mRECT.H() / static_cast<float>(mModes.size());
+    const int cols = ColumnCount();
+    const int rows = RowCount();
+    const float itemH = mRECT.H() / static_cast<float>(rows);
+    const float colW = (mRECT.W() - 12.f) / static_cast<float>(cols);
 
     // Left border
     g.DrawLine(VoLumColors::FRAME, mRECT.L, mRECT.T, mRECT.L, mRECT.B, nullptr, 1.f);
 
     for (size_t i = 0; i < mModes.size(); ++i)
     {
-      IRECT itemArea = IRECT(mRECT.L + 12.f, mRECT.T + i * itemH, mRECT.R, mRECT.T + (i + 1) * itemH);
+      const float x = mRECT.L + 12.f + static_cast<float>(static_cast<int>(i) / rows) * colW;
+      const float y = mRECT.T + static_cast<float>(static_cast<int>(i) % rows) * itemH;
+      IRECT itemArea = IRECT(x, y, x + colW, y + itemH);
       bool isSelected = (i == selected);
 
       // Selection chrome via the shared helper (square amber fill / soft amber
@@ -140,7 +145,9 @@ public:
                          /*roundness=*/0.f, /*inset=*/1.f);
 
       IColor textCol = SelectionInkColor(VoLumSelectionStyle::AmberPicker, isSelected);
-      IText text(11.f, textCol, "Josefin-Bold", EAlign::Near, EVAlign::Middle);
+      // Seven voices do not fit one column at 11 pt: the tall pickers wrap to two
+      // columns and step the font down a notch so every label stays legible.
+      IText text(cols > 1 ? 10.f : 11.f, textCol, "Josefin-Bold", EAlign::Near, EVAlign::Middle);
       IRECT textArea = itemArea;
       textArea.L += 6.f; // manually indent instead of GetTranslated which shifts the whole rect
       g.DrawText(text, mModes[i].c_str(), textArea);
@@ -150,11 +157,10 @@ public:
   void OnMouseDown(float x, float y, const IMouseMod& mod) override
   {
     const auto pressed = mSecondPress.Press();
-    float itemH = mRECT.H() / static_cast<float>(mModes.size());
-    int clickedIdx = static_cast<int>((y - mRECT.T) / itemH);
-    if (clickedIdx >= 0 && clickedIdx < static_cast<int>(mModes.size()))
+    const int idx = ItemAt(x, y);
+    if (idx >= 0)
     {
-      SetValue(static_cast<double>(clickedIdx) / (mModes.size() - 1));
+      SetValue(static_cast<double>(idx) / (mModes.size() - 1));
       SetDirty(true);
     }
   }
@@ -167,8 +173,7 @@ public:
 
   void OnMouseOver(float /*x*/, float y, const IMouseMod& /*mod*/) override
   {
-    const float itemH = mRECT.H() / static_cast<float>(mModes.size());
-    const int idx = std::clamp(static_cast<int>((y - mRECT.T) / itemH), 0, static_cast<int>(mModes.size()) - 1);
+    const int idx = std::clamp(ItemAt(mRECT.MW(), y), 0, static_cast<int>(mModes.size()) - 1);
     if (idx != mHovered)
     {
       mHovered = idx;
@@ -186,6 +191,30 @@ public:
   }
 
 private:
+  int ColumnCount() const { return mModes.size() > 5 ? 2 : 1; }
+  int RowCount() const
+  {
+    const int cols = ColumnCount();
+    return (static_cast<int>(mModes.size()) + cols - 1) / cols;
+  }
+
+  // -1 outside the items; column-major so the list reads down then across.
+  int ItemAt(float x, float y) const
+  {
+    if (!mRECT.Contains(x, y))
+      return -1;
+    const int cols = ColumnCount();
+    const int rows = RowCount();
+    const float itemH = mRECT.H() / static_cast<float>(rows);
+    const float colW = (mRECT.W() - 12.f) / static_cast<float>(cols);
+    const int col = static_cast<int>((x - mRECT.L - 12.f) / colW);
+    const int row = static_cast<int>((y - mRECT.T) / itemH);
+    if (col < 0 || col >= cols || row < 0 || row >= rows)
+      return -1;
+    const int idx = col * rows + row;
+    return idx < static_cast<int>(mModes.size()) ? idx : -1;
+  }
+
   std::vector<std::string> mModes;
   int mHovered = -1;
   volum::ui::SecondPressGate mSecondPress;

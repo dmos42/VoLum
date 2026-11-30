@@ -28,12 +28,16 @@
 // custom MAIN / SUPPORT amp ids and the active preset id for the focused amp.
 
 #include <algorithm>
+#include <cmath>
 #include <map>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "VoLumAmpSettingsJson.h" // CustomScenesToJson / CustomScenesFromJson
 #include "VoLumAmpeteCatalog.h"
 #include "VoLumMidi.h"
+#include "VoLumMidiLearn.h" // MidiLearnEntries{To,From}Json
 
 #if __has_include(<nlohmann/json.hpp>)
   #include <nlohmann/json.hpp>
@@ -67,8 +71,14 @@ inline constexpr int kVoLumIdTailSentinel = 0x564C4944;
 // library and belong to the project now, the same way a factory amp's scene does.
 // Chorus EParams sit past the frozen 1.2.2 chunk prefix, so the tail is the ONLY
 // place its saved values travel - never as extra prefix doubles.
+// Schema 7 (1.3.1-linux): variable-Q mid EQ per amp ("tone": midFreq + midQ
+// for the MAIN lane and the SUPPORT lane). The bass/mid/treble knobs travel in
+// the binary per-amp block; the two mid-EQ params appended in 1.3.1-linux sit
+// past the frozen 1.2.2 chunk prefix, so the tail is the only place they
+// travel. Plus per-instance MIDI Learn bindings ("learn", array of {cc, param})
+// - the same reference-shaped instance state the rest of this tail carries.
 // Informational only.
-inline constexpr int kVoLumIdTailSchema = 6;
+inline constexpr int kVoLumIdTailSchema = 7;
 
 // PRE Pitch pedal per-amp settings. Carried in the JSON id tail (not the binary
 // per-amp block) so the byte-counted size detectors stay untouched. `present`
@@ -127,6 +137,9 @@ struct DelayTail
 // prefix, so unlike Delay/Reverb nothing about this pedal is in the binary block:
 // the whole knob row travels here. `present` distinguishes "written by a
 // chorus-aware build" from "absent" (older chunk -> chorus defaults = bypassed).
+// Since the 2026 modulation voices, the pedal's modes also cover Phaser, Flanger
+// and Rotary; older chunks read back with the four chorus voices only (the tail
+// JSON clamps unknown mode indices to the build's own count).
 struct ChorusTail
 {
   bool present = false;
@@ -137,13 +150,28 @@ struct ChorusTail
   double tone = kVoLumChorusModeDefaults[kVoLumChorusModeDefault].tone;
   double width = kVoLumChorusModeDefaults[kVoLumChorusModeDefault].width;
   double mix = kVoLumChorusModeDefaults[kVoLumChorusModeDefault].mix;
-  // Per-mode knob memory (Classic / Warped / Clear / Ensemble).
+  // Per-mode knob memory (Classic / Warped / Clear / Ensemble / Phaser / Flanger / Rotary).
   ChorusModeSnapshot modes[kVoLumChorusModeCount] = {
     kVoLumChorusModeDefaults[0],
     kVoLumChorusModeDefaults[1],
     kVoLumChorusModeDefaults[2],
     kVoLumChorusModeDefaults[3],
+    kVoLumChorusModeDefaults[4],
+    kVoLumChorusModeDefaults[5],
+    kVoLumChorusModeDefaults[6],
   };
+};
+
+// Variable-Q mid EQ per-amp settings (schema 7). The four values are per amp
+// (MAIN + SUPPORT lanes). `present` distinguishes "written by a mid-EQ-aware
+// build" from "absent" (older chunk -> legacy fixed 425 Hz / Q 0.707).
+struct ToneTail
+{
+  bool present = false;
+  double midFreq = kVoLumToneMidFreqDefault;
+  double midQ = kVoLumToneMidQDefault;
+  double supMidFreq = kVoLumToneMidFreqDefault;
+  double supMidQ = kVoLumToneMidQDefault;
 };
 
 struct ChunkIdTail
@@ -168,9 +196,13 @@ struct ChunkIdTail
   DelayTail lockedPostDelay; // live-locked POST delay sync snapshot (present iff POST locked + written)
   ChorusTail perAmpChorus[kAmpCount]; // factory amp -> POST Chorus pedal settings
   ChorusTail lockedPostChorus; // live-locked POST chorus snapshot (present iff POST locked + written)
+  ToneTail perAmpTone[kAmpCount]; // factory amp -> mid-EQ voice (MAIN + SUPPORT lanes)
   // 1.3.0: this instance's live scene per custom amp id. Previously shared through
   // the content library, where one instance's catalog write moved another's knobs.
   std::map<std::string, VoLumAmpSettings> customScenes;
+  // MIDI Learn (#40): this instance's (cc, param) bindings, already filtered to
+  // the one-to-one learnable set by MidiLearnEntriesFromJson.
+  std::vector<std::pair<int, int>> midiLearn;
   // Decode-only presence bit. An explicitly stored empty object means "clear this
   // instance's scenes"; a missing key in an older tail means "leave them alone".
   // IdTailToJson deliberately ignores this bit, so it cannot change chunk bytes.
@@ -418,6 +450,44 @@ inline void ApplyChorusTailToSettings(const ChorusTail& c, VoLumAmpSettings& s)
   }
 }
 
+// Older chunks omit "tone". Overlaying that onto a live instance must land on
+// the legacy fixed mid (425 Hz / 0.707) rather than keeping whatever the scene
+// held - an older chunk never had a mid-EQ voice to keep.
+inline void ApplyToneTailToSettings(const ToneTail& t, VoLumAmpSettings& s)
+{
+  const ToneTail src = t.present ? t : ToneTail{};
+  s.toneMidFreq = std::clamp(src.midFreq, kVoLumToneMidFreqMin, kVoLumToneMidFreqMax);
+  s.toneMidQ = std::clamp(src.midQ, kVoLumToneMidQMin, kVoLumToneMidQMax);
+  s.supportToneMidFreq = std::clamp(src.supMidFreq, kVoLumToneMidFreqMin, kVoLumToneMidFreqMax);
+  s.supportToneMidQ = std::clamp(src.supMidQ, kVoLumToneMidQMin, kVoLumToneMidQMax);
+}
+
+inline nlohmann::json ToneTailToJson(const ToneTail& t)
+{
+  return {{"midFreq", t.midFreq}, {"midQ", t.midQ}, {"supMidFreq", t.supMidFreq}, {"supMidQ", t.supMidQ}};
+}
+
+inline ToneTail ToneTailFromJson(const nlohmann::json& j)
+{
+  ToneTail t;
+  if (!j.is_object())
+    return t;
+  auto dbl = [](const nlohmann::json& o, const char* k, double& target, double lo, double hi) {
+    if (o.contains(k) && o[k].is_number())
+    {
+      const double v = o[k].get<double>();
+      if (std::isfinite(v) && v >= lo && v <= hi)
+        target = v;
+    }
+  };
+  dbl(j, "midFreq", t.midFreq, kVoLumToneMidFreqMin, kVoLumToneMidFreqMax);
+  dbl(j, "midQ", t.midQ, kVoLumToneMidQMin, kVoLumToneMidQMax);
+  dbl(j, "supMidFreq", t.supMidFreq, kVoLumToneMidFreqMin, kVoLumToneMidFreqMax);
+  dbl(j, "supMidQ", t.supMidQ, kVoLumToneMidQMin, kVoLumToneMidQMax);
+  t.present = true;
+  return t;
+}
+
 inline nlohmann::json DelayTailToJson(const DelayTail& d)
 {
   return nlohmann::json{{"sync", d.sync}, {"div", d.division}};
@@ -463,6 +533,8 @@ inline nlohmann::json IdTailToJson(const ChunkIdTail& t)
       entry["dly"] = DelayTailToJson(t.perAmpDelay[i]);
     if (t.perAmpChorus[i].present)
       entry["cho"] = ChorusTailToJson(t.perAmpChorus[i]);
+    if (t.perAmpTone[i].present)
+      entry["tone"] = ToneTailToJson(t.perAmpTone[i]);
     perAmp.push_back(entry);
   }
   j["perAmp"] = perAmp;
@@ -478,6 +550,9 @@ inline nlohmann::json IdTailToJson(const ChunkIdTail& t)
   // written on factory amps is byte-identical to a 1.2.x one apart from the schema.
   if (!t.customScenes.empty())
     j["customScenes"] = CustomScenesToJson(t.customScenes);
+  // Same byte-economy for MIDI Learn: an instance with no bindings writes no key.
+  if (!t.midiLearn.empty())
+    j["learn"] = MidiLearnEntriesToJson(t.midiLearn);
   return j;
 }
 
@@ -534,6 +609,8 @@ inline ChunkIdTail IdTailFromJson(const nlohmann::json& j)
         t.perAmpDelay[i] = DelayTailFromJson(arr[i]["dly"]);
       if (arr[i].contains("cho"))
         t.perAmpChorus[i] = ChorusTailFromJson(arr[i]["cho"]);
+      if (arr[i].contains("tone"))
+        t.perAmpTone[i] = ToneTailFromJson(arr[i]["tone"]);
     }
   }
   if (j.contains("lockedPrePitch"))
@@ -549,6 +626,8 @@ inline ChunkIdTail IdTailFromJson(const nlohmann::json& j)
     t.customScenesPresent = true;
     t.customScenes = CustomScenesFromJson(j["customScenes"]);
   }
+  if (j.contains("learn"))
+    t.midiLearn = MidiLearnEntriesFromJson(j["learn"]);
   return t;
 }
 

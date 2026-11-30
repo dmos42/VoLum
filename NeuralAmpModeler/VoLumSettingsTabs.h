@@ -514,3 +514,41 @@ private:
   CcCallback mCallback;
   volum::ui::SecondPressGate mSecondPress;
 };
+
+/** MIDI Learn (#40) status strip: what is armed, what is bound.
+ *
+ * Reads live state through the callback on every draw instead of keeping a
+ * copy, so a binding that lands (or an arm that opens) between frames shows
+ * up without any explicit refresh, and there is no second store of the map
+ * for the tab to drift out of sync with. Takes no mouse input: arming and
+ * clearing live on the knobs' right-click menu, where the player already is. */
+class VoLumMidiLearnStatusControl : public IControl
+{
+public:
+  using StatusLinesFn = std::function<std::vector<std::string>()>;
+
+  explicit VoLumMidiLearnStatusControl(const IRECT& bounds)
+  : IControl(bounds)
+  {
+    mIgnoreMouse = true;
+  }
+
+  void SetStatusLinesFn(StatusLinesFn fn) { mStatusLinesFn = std::move(fn); }
+
+  void Draw(IGraphics& g) override
+  {
+    static const IText headline(12.f, VoLumColors::GOLD, "Josefin-Bold", EAlign::Near, EVAlign::Middle);
+    static const IText body(11.5f, VoLumColors::TEXT_MED, "Josefin-Sans", EAlign::Near, EVAlign::Middle);
+    const std::vector<std::string> lines = mStatusLinesFn ? mStatusLinesFn() : std::vector<std::string>();
+    const float lineH = 16.f;
+    float top = mRECT.T;
+    for (std::size_t i = 0; i < lines.size(); ++i)
+    {
+      g.DrawText(i == 0 ? headline : body, lines[i].c_str(), IRECT(mRECT.L, top, mRECT.R, top + lineH));
+      top += lineH;
+    }
+  }
+
+private:
+  StatusLinesFn mStatusLinesFn;
+};

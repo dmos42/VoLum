@@ -981,9 +981,11 @@ TEST_CASE("Keyboard accessibility layer keeps section and target shortcuts")
   RequireContains(settings, "\"M\", \"metronome\"");
   RequireContains(settings, "\"H\", \"settings\"");
   RequireContains(settings, "\"Esc\", \"close\"");
-  RequireContains(header, "constexpr std::array<int, 6> kMainAmpMonoParams");
-  RequireContains(header, "constexpr std::array<int, 7> kMainAmpDualParams");
-  RequireContains(header, "constexpr std::array<int, 7> kSupportAmpParams");
+  // The #42 variable mid EQ joined the rows: MidFreq + MidQ sit between Mid and
+  // Treble on both lanes, so 6/7/7 became 8/9/9.
+  RequireContains(header, "constexpr std::array<int, 8> kMainAmpMonoParams");
+  RequireContains(header, "constexpr std::array<int, 9> kMainAmpDualParams");
+  RequireContains(header, "constexpr std::array<int, 9> kSupportAmpParams");
   RequireContains(header, "kSupportInputLevel, kSupportNoiseGateThreshold, kSupportToneBass");
   RequireDoesNotContain(header, "kSupportAmpIdx, kSupportSpeakerIdx, kSupportChannelIdx");
   RequireContains(source, "SelectAdjacentFromList(this, kMainAmpMonoParams");
@@ -3836,7 +3838,11 @@ TEST_CASE("tier2j the standalone gets an audio settings panel that rewrites app.
 
   const std::string runner = ReadText(RepoRoot() / "NeuralAmpModeler" / "linux" / "tools" / "live-runner.cpp");
   RequireContains(runner, "class ConfWatcher");
-  RequireContains(runner, "int ReopenStream(Options& opt, const Options& previous, Loaded& plugin, Session& session, Engine& eng,");
+  // The conf watcher rides along (the rtkit hardening pass added it) so a
+  // rejected reopen is retried on the next conf write instead of lost.
+  RequireContains(runner,
+                  "int ReopenStream(Options& opt, const Options& previous, ConfSnapshot& seen, Loaded& plugin, "
+                  "Session& session,");
   RequireContains(runner, "pollConf()");
 
   const std::string cmake = ReadText(RepoRoot() / "NeuralAmpModeler" / "linux" / "CMakeLists.txt");

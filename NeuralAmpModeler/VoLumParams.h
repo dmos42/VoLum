@@ -142,6 +142,14 @@ enum EParams
   kChorusTone,
   kChorusWidth,
   kChorusMix,
+  // Variable-Q mid EQ (main + SUPPORT lanes). Appended at the very end to keep
+  // all prior serialized indices stable; like the chorus block these sit PAST
+  // the frozen 1.2.2 chunk prefix, so their saved values travel in id-tail JSON
+  // ("tone"), never as extra prefix doubles.
+  kToneMidFreq,
+  kToneMidQ,
+  kSupportToneMidFreq,
+  kSupportToneMidQ,
   kNumParams
 };
 
