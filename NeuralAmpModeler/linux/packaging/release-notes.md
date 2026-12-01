@@ -9,22 +9,58 @@
 
 VoLum 1.3.1 for Linux, x86_64: the VST3 a DAW loads, the LV2 and CLAP the other hosts load,
 and a stand-alone that needs no DAW at all.
-What this build adds is the 1.3.1 feature wave, finished on the fork: the POST chorus pedal
-gains **Phaser, Flanger and Rotary** voices
+The amp is the one [v1.3.1-linux.19](https://github.com/dmos42/VoLum/releases/tag/v1.3.1-linux.19)
+shipped - the POST chorus pedal's **Phaser, Flanger and Rotary** voices
 ([guitarlum/VoLum#33](https://github.com/guitarlum/VoLum/issues/33)),
-the tone stack's mid becomes a **movable, variable-Q voice** with MID FREQ and MID Q knobs on
-both lanes ([guitarlum/VoLum#34](https://github.com/guitarlum/VoLum/issues/34)), and any
-continuous knob takes a **MIDI learn** binding - right-click, move a control, it plays
-([guitarlum/VoLum#15](https://github.com/guitarlum/VoLum/issues/15)). The audio-path probe the previous pages
-quoted still holds: the four chorus voices this release started with render unchanged, and
-the mid EQ at its shipped 425 Hz / Q 0.707 defaults is the same filter bit for bit, so every
-preset and session made on an earlier 1.3.1 build sounds exactly as it did. Details under
-"Three more chorus voices, a movable mid, and MIDI learn" below.
+the **movable, variable-Q mid** with MID FREQ and MID Q knobs on both lanes
+([guitarlum/VoLum#34](https://github.com/guitarlum/VoLum/issues/34)), and **MIDI learn** on
+any continuous knob ([guitarlum/VoLum#15](https://github.com/guitarlum/VoLum/issues/15)).
+Every audio path in this build is bit for bit the one that release rendered: what changed
+lives in how the port is verified, not in how it sounds. The net is what is new, under
+"The test suite gates the branch now" below - the doctest suite runs on this branch in CI
+for the first time, the golden DSP hashes carry a Linux column, and the chorus delay
+floors are pinned by a test.
 
 Same amp as [v1.3.1-linux.11](https://github.com/dmos42/VoLum/releases/tag/v1.3.1-linux.11) —
 same 249 bundled captures, and the Wayland window and real-time scheduling work this page
 describes below ("The window follows the compositor's resize", "The editor stops starving
 the audio thread") carry over unchanged.
+
+## The test suite gates the branch now
+
+Until this release the doctest suite that grew with the port never ran on `volum/linux-port`
+in CI: `ci.yml` covers `dev`, `main` and `release/**` only, on Windows and macOS legs, so
+every Linux-only regression reached a tag unnoticed. The `Linux AppImage` workflow gains a
+`doctest` job that builds the suite in the same gcc-12 container that publishes these
+binaries and runs all 1484 cases through `NeuralAmpModeler/scripts/run-tests-linux.sh`.
+The script tolerates exactly the cases listed in
+`NeuralAmpModeler/tests/ci-allowed-failures-linux.txt` - today only the Windows-chrome
+case, which needs a Windows resource a Linux runner does not have - and turns red both on
+a failure outside the list and on an allowlist entry that started passing.
+
+Three things the suite could not say on Linux before, it says now:
+
+- **The golden DSP hashes have a Linux column.** The same code reaches libm, and glibc's
+  tanh and sin answer differently from the values Windows and macOS record, so four golden
+  cases were permanently red off-Windows and proved nothing. Thirteen modes now pin their
+  Linux hash, measured in the shipping container; the three oktaverb modes carry both
+  glibc answers, picked by `__GLIBC_MINOR__`, so the gate is green in the container and on
+  a dev toolchain alike.
+- **The tuner's throughput bar is measured on Linux.** The invariant - the tuner's
+  analysis must stay clearly cheaper than the naive per-sample difference loop - keeps its
+  Windows/macOS bar of about a third; Linux measures about 0.6 because its libm differs,
+  and gets its own measured headroom (0.75) instead of a permanently red test.
+- **The chorus delay floors are pinned by a test.** Every excursion budget is built on a
+  floor - 1 ms everywhere except ROTARY, whose horn read bottoms at 0.5 ms (its 1.5 ms
+  base minus a 1.0 ms doppler at full DEPTH). A new case drives all seven modes at full
+  DEPTH and checks the probe's minimum read stays at or above the documented floor, so a
+  budget change that breaks one shows up instead of hiding as a clamped read inside a
+  passing render.
+
+One refactor rode along with no behaviour change: the four post-effect `Reset()` calls
+that three call sites repeated (the NaN scrub after a model render, the missing-model
+fallback, `OnReset`) are one `_VolumResetPostEffects()` now, so the next POST pedal gets
+added once instead of at every call site.
 
 ## What is on this page, and who made it
 
