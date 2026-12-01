@@ -448,7 +448,11 @@ jobs:
         shell: bash
 
       - name: Configure
-        run: cmake -S NeuralAmpModeler/tests -B build/tests -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=gcc-12 -DCMAKE_CXX_COMPILER=g++-12
+        # -fpermissive, like the plug-in build (linux/CMakeLists.txt): gcc-12
+        # turns the self-referencing `using LanczosResampler` alias in
+        # AudioDSPTools into a hard "changes meaning" error otherwise, and the
+        # suite compiles that header through the shared DSP.
+        run: cmake -S NeuralAmpModeler/tests -B build/tests -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=gcc-12 -DCMAKE_CXX_COMPILER=g++-12 -DCMAKE_CXX_FLAGS=-fpermissive
         shell: bash
 
       - name: Build
