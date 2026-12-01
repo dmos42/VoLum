@@ -30,10 +30,11 @@ bool RunningWithAddressSanitizer()
 // Linux pins its own hashes: the same code reaches libm (tanh in the analog delay
 // and compressor, sin in the reference input) and glibc's answers differ from the
 // ones Windows and macOS record. A nullptr here falls back to the Windows value so
-// a mode not yet pinned keeps its old behaviour. The Linux values below were
-// measured on the gcc-14/glibc-2.41 toolchain; if the gcc-12 packaging container
-// disagrees, the CI doctest job prints "actual=" and the value is re-pinned from
-// that log (the container the shipped binaries build in is the source of truth).
+// a mode not yet pinned keeps its old behaviour. Most Linux values agree between
+// the gcc-14/glibc-2.41 dev toolchain and the gcc-12/glibc-2.35 container that
+// publishes this port; the oktaverb modes do not, and both of their answers are
+// pinned below. If a future toolchain disagrees again, the CI doctest job prints
+// "actual=" and the value is re-pinned from that log.
 const char* PlatformExpected(const char* windowsExpected, const char* macExpected, const char* macSanitizedExpected,
                              const char* linuxExpected)
 {
@@ -268,19 +269,32 @@ TEST_CASE("Golden DSP: reverb and Oktaverb mode hashes stay stable")
                    "a4805485fccd8a767fbc8f6ddc87484d008f572a0d1e4311bc446722bb41425b",
                    nullptr,
                    "0e6f453961758a3526fbdc12efaabbb34ce693a1068c55cc5fd1c41aca2c725d");
+  // The oktaverb modes land in libm's tanh/sin, and glibc changed the answers:
+  // glibc 2.35 (the gcc-12 container that publishes this port) differs from
+  // glibc 2.41 (the gcc-14 dev machines). Both are pinned and the headers pick,
+  // so the gate is green in the shipping container and on a dev box alike.
+#if defined(__GLIBC__) && defined(__GLIBC_MINOR__) && __GLIBC_MINOR__ >= 41
+#define VOLUM_OKTAVERB_HALO_LINUX "1daf2177d39c99feebef9eb7229c8b340c2fe55647874a2fe647d4d6bcfdd444"
+#define VOLUM_OKTAVERB_SHIMMER_LINUX "ad15f8ba5903d4f24850cf67d25c91dc39e18d4fed24a4f7a1c2c1d5e1ec5c0a"
+#define VOLUM_OKTAVERB_BLOOM_LINUX "d91f61f60ebf77fa633df8dc8d8b97a98bcff44db4a6d08929c3a4765de23cf3"
+#else
+#define VOLUM_OKTAVERB_HALO_LINUX "732b960b94b03b725fcfcab6bb5fefcd4870293a147e4870d16d6484cae3afbe"
+#define VOLUM_OKTAVERB_SHIMMER_LINUX "e683aaaca08266c38d427594a6ec6894f5fd039b4977e6e31d02243343b3dd05"
+#define VOLUM_OKTAVERB_BLOOM_LINUX "c10c2db635c53140982bd6c91915002e3296b9a58dfa2d962af2e5c36642fdf5"
+#endif
   ExpectGoldenHash("oktaverb-halo", volum::test::Sha256Hex(RunReverbGolden(dsp::effect::Reverb::kModeOktaverb, 0)),
                    "8c7271c2c52d50c11cfb359ffa77e2c539cf5431c0239fe78451763a4041f434",
                    "6165bcba62f985a34a94f1be51f8dbd135a9a68c479b48fe40ca79f5d7112a02",
                    nullptr,
-                   "1daf2177d39c99feebef9eb7229c8b340c2fe55647874a2fe647d4d6bcfdd444");
+                   VOLUM_OKTAVERB_HALO_LINUX);
   ExpectGoldenHash("oktaverb-shimmer", volum::test::Sha256Hex(RunReverbGolden(dsp::effect::Reverb::kModeOktaverb, 1)),
                    "3403ec0e51ca3dc37eb94cd14a1847b8135a1925cc83ab695dfa78498d775c86",
                    "0b77bfc150d7d07009b79f96e8d8999e50645320eb02b23af0c2ed773de89339",
                    nullptr,
-                   "ad15f8ba5903d4f24850cf67d25c91dc39e18d4fed24a4f7a1c2c1d5e1ec5c0a");
+                   VOLUM_OKTAVERB_SHIMMER_LINUX);
   ExpectGoldenHash("oktaverb-bloom", volum::test::Sha256Hex(RunReverbGolden(dsp::effect::Reverb::kModeOktaverb, 2)),
                    "bb97b2c1331309464e2d18f4d75ee81bf374ffbe99a6346bb6b6bf9e561d678e",
                    "91e46693fc1341469e3c429d149a26c491e746f4d371dfa1e9dbafe152807fc2",
                    nullptr,
-                   "d91f61f60ebf77fa633df8dc8d8b97a98bcff44db4a6d08929c3a4765de23cf3");
+                   VOLUM_OKTAVERB_BLOOM_LINUX);
 }
