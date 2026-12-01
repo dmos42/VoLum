@@ -27,24 +27,34 @@ bool RunningWithAddressSanitizer()
 #endif
 }
 
-const char* PlatformExpected(const char* windowsExpected, const char* macExpected, const char* macSanitizedExpected)
+// Linux pins its own hashes: the same code reaches libm (tanh in the analog delay
+// and compressor, sin in the reference input) and glibc's answers differ from the
+// ones Windows and macOS record. A nullptr here falls back to the Windows value so
+// a mode not yet pinned keeps its old behaviour. The Linux values below were
+// measured on the gcc-14/glibc-2.41 toolchain; if the gcc-12 packaging container
+// disagrees, the CI doctest job prints "actual=" and the value is re-pinned from
+// that log (the container the shipped binaries build in is the source of truth).
+const char* PlatformExpected(const char* windowsExpected, const char* macExpected, const char* macSanitizedExpected,
+                             const char* linuxExpected)
 {
 #if defined(__APPLE__)
   if (RunningWithAddressSanitizer() && macSanitizedExpected != nullptr)
     return macSanitizedExpected;
   return macExpected;
-#else
+#elif defined(_WIN32)
   return windowsExpected;
+#else
+  return linuxExpected != nullptr ? linuxExpected : windowsExpected;
 #endif
 }
 
 void ExpectGoldenHash(const char* name, const std::string& actual, const char* windowsExpected, const char* macExpected,
-                      const char* macSanitizedExpected = nullptr)
+                      const char* macSanitizedExpected = nullptr, const char* linuxExpected = nullptr)
 {
   // std::string, not the raw pointer: doctest stringifies a const char* as its address,
   // which made the failure log useless for reading a new hash off a CI run.
   INFO(std::string(name) << " actual=" << actual);
-  const char* expected = PlatformExpected(windowsExpected, macExpected, macSanitizedExpected);
+  const char* expected = PlatformExpected(windowsExpected, macExpected, macSanitizedExpected, linuxExpected);
   REQUIRE(expected != nullptr);
   CHECK(actual == std::string(expected));
 }
@@ -184,13 +194,18 @@ TEST_CASE("Golden DSP: PRE effects and tone stack hashes stay stable")
   ExpectGoldenHash("compressor", volum::test::Sha256HexSamples(RunCompressorGolden()),
                    "eca6a5932f0fac141bb84783123e93121d328e4419a5fe38f3848d7e0a45a3fc",
                    "d08747ac0a454b8ac11e8404709dc6527be74e683cbf7b44f6369a6de60675d8",
-                   "f277e00d949ebab0a3314b9643effb7422c755d4af0c23c2a8e76779fca16844");
+                   "f277e00d949ebab0a3314b9643effb7422c755d4af0c23c2a8e76779fca16844",
+                   "e29547f103c809afa4ea1be2b80194db010f18aa62ac9ad2d94e40ad7c86489e");
   ExpectGoldenHash("pre-eq", volum::test::Sha256HexSamples(RunPreEqGolden()),
                    "72697ba01950cdb27df11230f3f213c5d59db2dc96ef0e51b0b24bca96509f2b",
-                   "986fec4c92c2af9645e6e7402ccc5321e12fd083c1d5d813253b93248e98aba5");
+                   "986fec4c92c2af9645e6e7402ccc5321e12fd083c1d5d813253b93248e98aba5",
+                   nullptr,
+                   "6c161e75690a524c91e27b92d4e8406b0c204f3e57d6c1885695f41ae5d87c5c");
   ExpectGoldenHash("tone-stack", volum::test::Sha256HexSamples(RunToneStackGolden()),
                    "7781f751a998773bec158e1d46361551ba63b0df09f319e59697ddd6185c605e",
-                   "81ef87af81dac5d6a5cf146cb233d0ac72248addf3bce8dd4721b0a00a865518");
+                   "81ef87af81dac5d6a5cf146cb233d0ac72248addf3bce8dd4721b0a00a865518",
+                   nullptr,
+                   "a94f1473cbadca8a8d06d2280eb02573a1678debe9ff4dbd6e80912b31aa835f");
 }
 
 // Digital and Analog run ping-pong on independent noise per side, so their hashes moved
@@ -200,13 +215,19 @@ TEST_CASE("Golden DSP: delay mode hashes stay stable")
 {
   ExpectGoldenHash("delay-digital", volum::test::Sha256Hex(RunDelayGolden(dsp::effect::Delay::kModeDigital)),
                    "abfb022c399f822ee8aaac8d930170eed2cc37e795d4b8a785c991928f11a6a2",
-                   "eee2751e4c25f5a2d29d30312129521c17cf07826d5437329533264b05289eed");
+                   "eee2751e4c25f5a2d29d30312129521c17cf07826d5437329533264b05289eed",
+                   nullptr,
+                   "2b5e531d88d8ef454bb8bf45a585db07874c83416e7c5bac62f4fbb7e3b2b4f3");
   ExpectGoldenHash("delay-analog", volum::test::Sha256Hex(RunDelayGolden(dsp::effect::Delay::kModeAnalog)),
                    "ac3e9d18fadb531d8bf0aa66c498cf8d1d180dea650f4809c43a773afca99ac9",
-                   "e2eb6d2b6326fb4232145e1fafae7aec4af1529217b07a407d25745943167bec");
+                   "e2eb6d2b6326fb4232145e1fafae7aec4af1529217b07a407d25745943167bec",
+                   nullptr,
+                   "038cb0c90cba84ca05c900919f4a4351dcf670ba8c83c1aea7f0bf2dfa3768a7");
   ExpectGoldenHash("delay-reverse", volum::test::Sha256Hex(RunDelayGolden(dsp::effect::Delay::kModeReverse)),
                    "5c402e0eb76693ebd5157a9f39669f26d3f97b9fd1fa6f0d5edca68ed97e6ae4",
-                   "6e1a4b3544b681fb2dddd1a0e55b0ce1a44e7637e862cc10530ddc25eb9c0a02");
+                   "6e1a4b3544b681fb2dddd1a0e55b0ce1a44e7637e862cc10530ddc25eb9c0a02",
+                   nullptr,
+                   "f38beabe2062622cdcd850fbfd2d70254e75eadddd14c45f095dd47037507e9c");
 }
 
 // A single amp reaches the delay as L == R. These were pinned from the left-only
@@ -216,11 +237,15 @@ TEST_CASE("Golden DSP: ping-pong with the same input on both sides stays stable"
   ExpectGoldenHash("delay-digital-same-lr",
                    volum::test::Sha256Hex(RunDelayGolden(dsp::effect::Delay::kModeDigital, true)),
                    "e3734fcefe5528ee7e6c3906b1168a960dc24272a87620cee752e3e3d2a54745",
-                   "f1317e7e4e65a70ea3ff667baaf71295d2c46ee475e914e75b44ee9df339cf22");
+                   "f1317e7e4e65a70ea3ff667baaf71295d2c46ee475e914e75b44ee9df339cf22",
+                   nullptr,
+                   "2875de0950ee933143747e226c649de118e9b0f5510ec5bd11204d410ab5d9d1");
   ExpectGoldenHash("delay-analog-same-lr",
                    volum::test::Sha256Hex(RunDelayGolden(dsp::effect::Delay::kModeAnalog, true)),
                    "fe11f80414720180f957516e95cb22ed578aca9ae8b726194638ab9bcd408def",
-                   "494af847639a264c8d65ef38d9071bc8ba8e66e2817fbef49ad2b4bd80360548");
+                   "494af847639a264c8d65ef38d9071bc8ba8e66e2817fbef49ad2b4bd80360548",
+                   nullptr,
+                   "8a187987c4c1b6a0653375142899c391fa8c88df1f772c1d106bfc4e64d1ad80");
 }
 
 // Every reverb hash below changed in 1.2.1, deliberately: the topology was fixed. The
@@ -235,17 +260,27 @@ TEST_CASE("Golden DSP: reverb and Oktaverb mode hashes stay stable")
 {
   ExpectGoldenHash("reverb-hall", volum::test::Sha256Hex(RunReverbGolden(dsp::effect::Reverb::kModeHall, 0)),
                    "0e0dea2148d1d48201560bbd9ced13f5d8d5abd55d457f8189fc7fb84cefe275",
-                   "651537db17d746e23b90f30fc04a36b2714bd93e452e307eb1bff93756acb8a5");
+                   "651537db17d746e23b90f30fc04a36b2714bd93e452e307eb1bff93756acb8a5",
+                   nullptr,
+                   "6c0cee9cceee012f126f0923b737a840439abe2f9fb01a31a2d5928c4d642acf");
   ExpectGoldenHash("reverb-plate", volum::test::Sha256Hex(RunReverbGolden(dsp::effect::Reverb::kModePlate, 0)),
                    "36bb5435950bd077ef61f2fa4a563485490caf0384e90ef328b96f9ecb8b0c8c",
-                   "a4805485fccd8a767fbc8f6ddc87484d008f572a0d1e4311bc446722bb41425b");
+                   "a4805485fccd8a767fbc8f6ddc87484d008f572a0d1e4311bc446722bb41425b",
+                   nullptr,
+                   "0e6f453961758a3526fbdc12efaabbb34ce693a1068c55cc5fd1c41aca2c725d");
   ExpectGoldenHash("oktaverb-halo", volum::test::Sha256Hex(RunReverbGolden(dsp::effect::Reverb::kModeOktaverb, 0)),
                    "8c7271c2c52d50c11cfb359ffa77e2c539cf5431c0239fe78451763a4041f434",
-                   "6165bcba62f985a34a94f1be51f8dbd135a9a68c479b48fe40ca79f5d7112a02");
+                   "6165bcba62f985a34a94f1be51f8dbd135a9a68c479b48fe40ca79f5d7112a02",
+                   nullptr,
+                   "1daf2177d39c99feebef9eb7229c8b340c2fe55647874a2fe647d4d6bcfdd444");
   ExpectGoldenHash("oktaverb-shimmer", volum::test::Sha256Hex(RunReverbGolden(dsp::effect::Reverb::kModeOktaverb, 1)),
                    "3403ec0e51ca3dc37eb94cd14a1847b8135a1925cc83ab695dfa78498d775c86",
-                   "0b77bfc150d7d07009b79f96e8d8999e50645320eb02b23af0c2ed773de89339");
+                   "0b77bfc150d7d07009b79f96e8d8999e50645320eb02b23af0c2ed773de89339",
+                   nullptr,
+                   "ad15f8ba5903d4f24850cf67d25c91dc39e18d4fed24a4f7a1c2c1d5e1ec5c0a");
   ExpectGoldenHash("oktaverb-bloom", volum::test::Sha256Hex(RunReverbGolden(dsp::effect::Reverb::kModeOktaverb, 2)),
                    "bb97b2c1331309464e2d18f4d75ee81bf374ffbe99a6346bb6b6bf9e561d678e",
-                   "91e46693fc1341469e3c429d149a26c491e746f4d371dfa1e9dbafe152807fc2");
+                   "91e46693fc1341469e3c429d149a26c491e746f4d371dfa1e9dbafe152807fc2",
+                   nullptr,
+                   "d91f61f60ebf77fa633df8dc8d8b97a98bcff44db4a6d08929c3a4765de23cf3");
 }

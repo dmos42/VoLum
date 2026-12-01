@@ -10,11 +10,12 @@
 VoLum 1.3.1 for Linux, x86_64: the VST3 a DAW loads, the LV2 and CLAP the other hosts load,
 and a stand-alone that needs no DAW at all.
 What this build adds is the 1.3.1 feature wave, finished on the fork: the POST chorus pedal
-gains **Phaser, Flanger and Rotary** voices ([#41](https://github.com/dmos42/VoLum/issues/41)),
+gains **Phaser, Flanger and Rotary** voices
+([guitarlum/VoLum#33](https://github.com/guitarlum/VoLum/issues/33)),
 the tone stack's mid becomes a **movable, variable-Q voice** with MID FREQ and MID Q knobs on
-both lanes ([#42](https://github.com/dmos42/VoLum/issues/42)), and any continuous knob takes a
-**MIDI learn** binding - right-click, move a control, it plays
-([#40](https://github.com/dmos42/VoLum/issues/40)). The audio-path probe the previous pages
+both lanes ([guitarlum/VoLum#34](https://github.com/guitarlum/VoLum/issues/34)), and any
+continuous knob takes a **MIDI learn** binding - right-click, move a control, it plays
+([guitarlum/VoLum#15](https://github.com/guitarlum/VoLum/issues/15)). The audio-path probe the previous pages
 quoted still holds: the four chorus voices this release started with render unchanged, and
 the mid EQ at its shipped 425 Hz / Q 0.707 defaults is the same filter bit for bit, so every
 preset and session made on an earlier 1.3.1 build sounds exactly as it did. Details under
@@ -56,7 +57,7 @@ loading some other copy of the plug-in — and neither a size nor a hash can see
 
 ## Three more chorus voices, a movable mid, and MIDI learn
 
-**Phaser, Flanger, Rotary** ([#41](https://github.com/dmos42/VoLum/issues/41)): the POST
+**Phaser, Flanger, Rotary**: the POST
 chorus pedal's mode picker gains the three voices upstream's
 [guitarlum/VoLum#33](https://github.com/guitarlum/VoLum/issues/33) asked for after the chorus
 itself. Phaser runs six first-order all-pass stages per side swept by one LFO, with TONE as
@@ -69,7 +70,7 @@ WIDTH, MIX) with per-mode knob memory like the four chorus voices, persist in th
 id tail, and cost microseconds a block. The golden reference for the group was regenerated
 for the rotary fix; the other six renders are byte-identical.
 
-**The mid moves** ([#42](https://github.com/dmos42/VoLum/issues/42)): upstream's
+**The mid moves**: upstream's
 [guitarlum/VoLum#34](https://github.com/guitarlum/VoLum/issues/34) wanted at least a mid EQ
 whose frequency moves. The tone stack's mid is a variable-Q peaking voice now - MID FREQ
 (200 Hz - 2 kHz) and MID Q (0.5 - 8) knobs on the main lane and on the SUPPORT lane, in the
@@ -80,7 +81,7 @@ held moves. One bug fell out of the review while wiring this: the SUPPORT lane's
 values were read back at the default on every preset/scene recall (`ReadDualAmpBlock` never
 read the two new keys); fixed and covered by the settings round-trip test.
 
-**MIDI learn** ([#40](https://github.com/dmos42/VoLum/issues/40)): right-click any continuous
+**MIDI learn** ([guitarlum/VoLum#15](https://github.com/guitarlum/VoLum/issues/15)): right-click any continuous
 knob (both lanes' amp knobs, the pans, the POST pedal knobs, the PRE pedal knobs), choose
 "MIDI learn...", move a control - the first CC 0-119 received binds to that knob and drives
 it mid-block through the exact host-automation sequence the VST3 wrapper uses, so the DSP,

@@ -959,10 +959,7 @@ void NeuralAmpModeler::OnReset()
     mReverb.Prepare(postEffectChannels, postEffectFrames, sampleRate);
     mTremolo.Prepare(sampleRate, maxBlockSize, static_cast<int>(postEffectChannels));
     mChorus.Prepare(sampleRate, maxBlockSize, static_cast<int>(postEffectChannels));
-    mDelay.Reset();
-    mReverb.Reset();
-    mTremolo.Reset();
-    mChorus.Reset();
+    _VolumResetPostEffects();
     mPostDelayWasActive = false;
     mPostReverbWasActive = false;
     mPostTremoloWasActive = false;

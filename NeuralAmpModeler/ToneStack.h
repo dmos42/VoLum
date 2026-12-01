@@ -59,7 +59,8 @@ protected:
   recursive_linear_filter::Peaking mToneMid;
   recursive_linear_filter::HighShelf mToneTreble;
 
-  // HACK not DRY w knob defs
+  // The knob values live beside the filters so Reset() can rebuild the
+  // coefficients without the plugin re-sending every parameter.
   double mBassVal = 5.0;
   double mMiddleVal = 5.0;
   double mTrebleVal = 5.0;

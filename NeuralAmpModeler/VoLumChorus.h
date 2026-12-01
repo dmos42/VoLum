@@ -218,7 +218,9 @@ public:
   }
 
   // Smallest delay any voice asked for since Reset, in ms (a test probe for the
-  // 1 ms floor that every excursion budget is built on).
+  // delay floor the excursion budgets are built on: 1 ms in every mode except
+  // ROTARY, whose horn read bottoms at 0.5 ms - the 1.5 ms base minus its
+  // 1.0 ms full-DEPTH doppler; PHASER reads no line and keeps the sentinel).
   double MinReadDelayMs() const { return mMinRead * 1000.0 / mSampleRate; }
 
   // The voice currently sounding; it follows the requested mode once the duck has bottomed out (a test probe).
@@ -389,6 +391,8 @@ private:
   static constexpr double kToneMinHz = 3000.0;
   static constexpr double kToneMaxHz = 12000.0;
   static constexpr double kKnobSmoothSec = 0.03;
+  // The excursion-budget floor. ROTARY's horn is the one voice allowed under
+  // it: its base is 1.5 ms and its doppler reaches 1.0 ms at full DEPTH.
   static constexpr double kMinDelayMs = 1.0;
   static constexpr double kMaxExcursionMs = 12.0;
   // Longest read: WARPED centre (1 + 12 + 4 ms) plus the same excursion again.

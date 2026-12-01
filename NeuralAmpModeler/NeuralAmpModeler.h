@@ -403,6 +403,9 @@ public:
                                                  const double sampleRate);
   void _VolumProcessPostChain(iplug::sample** outputs, const volum::ProcessingPlan& processingPlan,
                               const size_t numChannelsExternalOut, const int nFrames, const double sampleRate);
+  // Clears every POST pedal's tail in one call (NaN scrub, missing-model fallback,
+  // OnReset): one list so the next POST pedal is added once, not at every call site.
+  void _VolumResetPostEffects();
   void _VolumLoaderThreadMain();
   void _VolumRequestSupportModelLoad();
   std::string _VolumCustomSupportCapturePath();

@@ -1,0 +1,14 @@
+# Test cases this port tolerates failing on Linux. One name per line, exactly
+# as doctest prints it after "TEST CASE: ". The suite still runs every one of
+# them on every CI run; run-tests-linux.sh fails on any failure NOT listed
+# here - and on any listed case that starts passing - so this list can only
+# shrink, never silently grow.
+#
+# Kept here on purpose (v1.3.1-linux.19 tree):
+# - Win chrome: reads the Windows-only title-bar resources; nothing to assert
+#   on Linux (upstream CI runs this case on Windows/macOS, this port's Linux
+#   leg cannot). The rigs-root cases only pass when the suite runs from the
+#   repo root (their candidates are cwd-relative), which is where this script
+#   and CI both run them; if one starts failing again, add it back here with
+#   a note, never by loosening the script.
+Win chrome: Settings opens Preferences and the About card links the manual

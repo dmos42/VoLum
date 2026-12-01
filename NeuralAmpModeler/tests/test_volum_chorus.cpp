@@ -517,6 +517,35 @@ TEST_CASE("Chorus WARPED never reads closer than 1 ms, even after minutes of dri
   }
 }
 
+TEST_CASE("Chorus never reads below its documented floor (all modes at full DEPTH)")
+{
+  // The excursion budgets are built on a floor: 1 ms everywhere except
+  // ROTARY, whose horn read bottoms at 0.5 ms (1.5 ms base minus a 1.0 ms
+  // doppler at full DEPTH). PHASER sweeps no delay line, so its probe stays
+  // at the +inf sentinel. A budget change that breaks a floor shows up here
+  // instead of as a clamped read hiding inside a passing render.
+  struct Floor
+  {
+    int mode;
+    double minMs;
+  };
+  for (const Floor f :
+       {Floor{ChorusDSP::kClassic, 1.5}, Floor{ChorusDSP::kWarped, 0.999}, Floor{ChorusDSP::kClear, 0.999},
+        Floor{ChorusDSP::kEnsemble, 0.999}, Floor{ChorusDSP::kPhaser, 1000.0}, Floor{ChorusDSP::kFlanger, 0.999},
+        Floor{ChorusDSP::kRotary, 0.499}})
+  {
+    ChorusDSP chorus;
+    chorus.Prepare(kSR, 1024, 2);
+    // RATE max, DEPTH full, WIDTH full: the extreme corner of every budget.
+    chorus.SetParams(1.0, 1.0, 0.5, 1.0, 1.0, f.mode, kSR);
+    chorus.Reset();
+    Stereo in = makeChord(static_cast<size_t>(3.0 * kSR));
+    runStream(chorus, in, 2, 1024);
+    INFO("mode " << f.mode << " min read " << minReadMs(chorus) << " ms");
+    CHECK(minReadMs(chorus) >= f.minMs);
+  }
+}
+
 TEST_CASE("Chorus Reset clears the line so re-engaging does not replay a tail")
 {
   for (int mode = 0; mode < ChorusDSP::kNumModes; ++mode)

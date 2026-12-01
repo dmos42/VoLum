@@ -395,3 +395,69 @@ jobs:
           gh release edit "$tag" --latest
           gh release view "$tag" --json assets --jq '.assets[] | "\(.name) \(.size)"'
         shell: bash
+
+  doctest:
+    name: Linux doctest (the full suite, baseline failures listed explicitly)
+    runs-on: ubuntu-latest
+    # Same container and compiler as the packaging job above: the golden DSP
+    # hashes the suite pins for Linux are the ones THIS environment produces
+    # (gcc-12, glibc 2.35) - the same one that builds the shipped binaries.
+    # The packaging job stays independent of this one on purpose: a release tag
+    # must not learn to wait on a hosted-runner timing test.
+    container:
+      image: ubuntu:22.04
+      options: --user root
+    concurrency:
+      group: linux-doctest-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - name: Install git before the checkout
+        # Same as the packaging job: the container ships without git.
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends git ca-certificates
+        shell: bash
+
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: Tell git the workspace is trusted
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+        shell: bash
+
+      - name: Check out submodules
+        run: bash NeuralAmpModeler/scripts/checkout-submodules.sh
+        shell: bash
+
+      - name: Download the VST3 SDK
+        # Headers only: the suite's include paths point at the SDK, the tests
+        # themselves never load a VST3 module.
+        working-directory: iPlug2/Dependencies/IPlug
+        run: bash download-vst3-sdk.sh
+        shell: bash
+
+      - name: Install the toolchain
+        # gcc-12, not the container's gcc 11: std::atomic<std::shared_ptr<T>>
+        # needs libstdc++ 12, exactly like the packaging job. libatomic1 is what
+        # the suite links on Linux (NeuralAmpModeler/tests/CMakeLists.txt).
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential cmake ninja-build gcc-12 g++-12 libatomic1
+        shell: bash
+
+      - name: Configure
+        run: cmake -S NeuralAmpModeler/tests -B build/tests -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=gcc-12 -DCMAKE_CXX_COMPILER=g++-12
+        shell: bash
+
+      - name: Build
+        run: cmake --build build/tests
+        shell: bash
+
+      - name: Run the suite
+        # Every case runs; exactly the cases in
+        # NeuralAmpModeler/tests/ci-allowed-failures-linux.txt are tolerated -
+        # anything else failing, or an allowlisted case starting to pass, is red.
+        run: bash NeuralAmpModeler/scripts/run-tests-linux.sh build/tests/NeuralAmpModeler-Tests
+        shell: bash

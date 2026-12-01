@@ -15,6 +15,14 @@ dsp::noise_gate::TriggerParams VolumMakeNoiseGateTriggerParams(double threshold)
 }
 } // namespace
 
+void NeuralAmpModeler::_VolumResetPostEffects()
+{
+  mChorus.Reset();
+  mDelay.Reset();
+  mReverb.Reset();
+  mTremolo.Reset();
+}
+
 iplug::sample** NeuralAmpModeler::_VolumProcessPreChain(iplug::sample** preAmpPointers,
                                                         const volum::ProcessingPlan& processingPlan,
                                                         const size_t numChannelsInternal, const int nFrames,
@@ -110,22 +118,14 @@ iplug::sample** NeuralAmpModeler::_VolumProcessMainAmpChain(iplug::sample** preA
   {
     mModel->process(triggerOutput[0], mOutputPointers[0], nFrames);
     if (volum::ScrubNonFiniteInPlace(mOutputPointers[0], static_cast<std::size_t>(nFrames)))
-    {
-      mChorus.Reset();
-      mDelay.Reset();
-      mReverb.Reset();
-      mTremolo.Reset();
-    }
+      _VolumResetPostEffects();
   }
   else
   {
     _FallbackDSP(triggerOutput, mOutputPointers, numChannelsInternal, nFrames);
     if (!mPostEffectsClearedForMissingModel)
     {
-      mChorus.Reset();
-      mDelay.Reset();
-      mReverb.Reset();
-      mTremolo.Reset();
+      _VolumResetPostEffects();
       mPostEffectsClearedForMissingModel = true;
     }
   }
@@ -186,12 +186,7 @@ iplug::sample* NeuralAmpModeler::_VolumProcessDualAmpSupportLane(const volum::Pr
 
   mSupportModel->process(supportTriggerOutput[0], supportOutputPtr, nFrames);
   if (volum::ScrubNonFiniteInPlace(supportOutputPtr, static_cast<std::size_t>(nFrames)))
-  {
-    mChorus.Reset();
-    mDelay.Reset();
-    mReverb.Reset();
-    mTremolo.Reset();
-  }
+    _VolumResetPostEffects();
 
   sample* supportModelPointers[1] = {supportOutputPtr};
   sample** supportPostPointers = supportModelPointers;
