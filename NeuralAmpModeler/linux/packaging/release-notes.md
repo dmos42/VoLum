@@ -62,6 +62,12 @@ that three call sites repeated (the NaN scrub after a model render, the missing-
 fallback, `OnReset`) are one `_VolumResetPostEffects()` now, so the next POST pedal gets
 added once instead of at every call site.
 
+One editor fix rides along: the amp panel's **IN and OUT meters stand at the knob row's
+ends again**. They flanked the row when it ended at OUTPUT's sixth column; the movable
+mid inserted MID Hz and MID Q, and the OUT meter with its caption ended up parked on
+top of the TREBLE knob while the IN strip slid against the amp-list sidebar. The row is
+anchored at its real edges now.
+
 ## What is on this page, and who made it
 
 The `Linux AppImage` job runs the same recipe a person used to run by hand,
