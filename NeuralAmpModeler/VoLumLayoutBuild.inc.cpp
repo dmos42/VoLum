@@ -481,7 +481,10 @@ void NeuralAmpModeler::_BuildVoLumLayout(IGraphics* pGraphics)
   const float divW = 12.f;
   const float knobRowTop = yPos;
   const float knobT = knobRowTop + 20.f; // labelH
-  const float totalW = 9 * colW + 3 * divW + 20.f;
+  // Exactly the nine columns, no phantom slack: the I/O meters hang off
+  // rowLeft/rowRight below, so a padded totalW would centre the row shifted
+  // and push the IN strip into the amp-list sidebar.
+  const float totalW = 9 * colW + 3 * divW;
   const float rowLeft = mainCX - totalW / 2.f;
 
   auto knobX = [&](int slot) -> float {
@@ -956,7 +959,7 @@ void NeuralAmpModeler::_BuildVoLumLayout(IGraphics* pGraphics)
   const float meterW = 8.f;
   const float meterH = knobDiam + 10.f;
   const float meterTop = knobT - 5.f;
-  const float gapMeterToKnob = 18.f;
+  const float gapMeterToKnob = 12.f;
   const float gapLabelToMeter = 8.f;
   const float meterLabelStripW = 16.f;
 
@@ -970,7 +973,10 @@ void NeuralAmpModeler::_BuildVoLumLayout(IGraphics* pGraphics)
     new NAMMeterControl(IRECT(inMeterL, meterTop, inMeterR, meterTop + meterH), meterBackgroundBitmap, volumStyle),
     kCtrlTagInputMeter);
 
-  const float rowRight = knobX(6) + colW;
+  // The row's real right edge: OUTPUT is slot 8. This anchor stayed at slot 6
+  // when the movable mid added MID Hz and MID Q, which parked the OUT meter
+  // and its caption on top of the TREBLE knob.
+  const float rowRight = knobX(8) + colW;
   const float outMeterL = rowRight + gapMeterToKnob;
   const float outMeterR = outMeterL + meterW;
   // Second (right-channel) OUT meter, shown when dual amp / stereo mode is active.
