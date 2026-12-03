@@ -339,6 +339,45 @@ inline void DeleteIR(int idx)
   }
 }
 
+inline std::string IRNameAt(int idx)
+{
+  const auto& irs = Store().reg().irs;
+  return (idx >= 0 && idx < (int)irs.size()) ? irs[(size_t)idx].name : std::string();
+}
+
+// Batch delete: remove every IR whose id is listed, then persist once. Returns how
+// many were actually removed. Ids are resolved at call time, so the list may safely
+// come from a selection gathered before an unrelated reload moved the rows.
+inline int DeleteIRsByIds(const std::vector<std::string>& ids)
+{
+  int removed = 0;
+  for (const auto& id : ids)
+  {
+    if (id.empty() || IRIndexById(id) < 0)
+      continue;
+    Store().RemoveIR(id);
+    ++removed;
+  }
+  if (removed > 0)
+    Store().Save();
+  return removed;
+}
+
+// Move the IR at row `from` to row `to` (both current indices). Returns true when
+// the order changed and the library was written. Safe while an IR is loaded: every
+// reference to a custom IR is its id (activeIrId / supportActiveIrId), never its
+// row, so reordering cannot retarget a sounding lane or a saved preset.
+inline bool MoveIR(int from, int to)
+{
+  auto& irs = Store().reg().irs;
+  if (from < 0 || from >= (int)irs.size() || to < 0 || to >= (int)irs.size() || from == to)
+    return false;
+  content::IRItem it = irs[(size_t)from];
+  irs.erase(irs.begin() + from);
+  irs.insert(irs.begin() + to, std::move(it));
+  return Store().Save();
+}
+
 // Per-IR shaping (VoLum 1.2.1): trim + low/high cut that follow the IR in the
 // library (applied on whichever lane loads it).
 struct IRShaping

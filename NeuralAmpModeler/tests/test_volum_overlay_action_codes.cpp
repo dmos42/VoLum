@@ -109,20 +109,22 @@ TEST_CASE("The overlay decodes hotspots with the shared stride, not a hardcoded 
 {
   const std::string src = ReadOverlaySource();
 
-  // Nine decode sites: overwrite, rename, delete, IR config, two row-body sites,
-  // and the three builder file columns. A hardcoded width is what made the
-  // families overlap, so none may come back.
+  // Eleven decode sites: overwrite, rename, delete, IR config, IR move up, IR move
+  // down, two row-body sites, and the three builder file columns. A hardcoded width
+  // is what made the families overlap, so none may come back.
   std::size_t strided = 0;
   for (std::size_t pos = src.find("+ volum::custom::kActionStride)"); pos != std::string::npos;
        pos = src.find("+ volum::custom::kActionStride)", pos + 1))
     ++strided;
-  CHECK(strided == 9);
+  CHECK(strided == 11);
 
   CHECK(src.find("kRowBase + 256") == std::string::npos);
   CHECK(src.find("kRowDeleteBase + 100") == std::string::npos);
   CHECK(src.find("kRowOverwriteBase + 100") == std::string::npos);
   CHECK(src.find("kRowRenameBase + 100") == std::string::npos);
   CHECK(src.find("kRowIrCfgBase + 100") == std::string::npos);
+  CHECK(src.find("kRowIrUpBase + 100") == std::string::npos);
+  CHECK(src.find("kRowIrDownBase + 100") == std::string::npos);
   CHECK(src.find("kFileSpeakerBase + 100") == std::string::npos);
   CHECK(src.find("kFileChannelBase + 100") == std::string::npos);
   CHECK(src.find("kFileRemoveBase + 100") == std::string::npos);

@@ -767,6 +767,78 @@ TEST_CASE("RenameIR and DeleteIR edit the shared IR library in place")
   REQUIRE(volum::custom::MockIRLibrary().size() == before - 1);
 }
 
+TEST_CASE("DeleteIRsByIds removes exactly the listed ids in one pass")
+{
+  using namespace volum::custom;
+  const int a = AddIR("Batch A", "ir/ir_x__BatchA.wav");
+  const int b = AddIR("Batch B", "ir/ir_x__BatchB.wav");
+  const int c = AddIR("Batch C", "ir/ir_x__BatchC.wav");
+  REQUIRE(a >= 0);
+  REQUIRE(b >= 0);
+  REQUIRE(c >= 0);
+  const std::string idA = IRIdAt(a), idB = IRIdAt(b), idC = IRIdAt(c);
+  REQUIRE_FALSE(idA.empty());
+  REQUIRE_FALSE(idB.empty());
+  REQUIRE_FALSE(idC.empty());
+
+  // Unknown and empty ids are skipped, not fatal; the survivors keep their rows.
+  CHECK(DeleteIRsByIds({idA, "ir_missing", "", idC}) == 2);
+  CHECK(IRIndexById(idA) == -1);
+  CHECK(IRIndexById(idC) == -1);
+  CHECK(IRIndexById(idB) >= 0);
+  CHECK(IRNameAt(IRIndexById(idB)) == "Batch B");
+
+  // A second pass over the same selection removes nothing more.
+  CHECK(DeleteIRsByIds({idA, idC}) == 0);
+  CHECK(IRIndexById(idB) >= 0);
+
+  DeleteIR(IRIndexById(idB)); // leave the shared library as we found it
+}
+
+TEST_CASE("MoveIR reorders rows and keeps every id, name, file and shaping with its row")
+{
+  using namespace volum::custom;
+  const int x = AddIR("Order X", "ir/ir_x__OrderX.wav");
+  const int y = AddIR("Order Y", "ir/ir_x__OrderY.wav");
+  const int z = AddIR("Order Z", "ir/ir_x__OrderZ.wav");
+  REQUIRE(x >= 0);
+  REQUIRE(y >= 0);
+  REQUIRE(z >= 0);
+  const std::string idx_ = IRIdAt(x), idy = IRIdAt(y), idz = IRIdAt(z);
+  SetIRShaping(x, -3.0, 80.0, 12000.0); // shaping travels with the item, not the row
+
+  // Out-of-range and no-op moves are refused.
+  CHECK_FALSE(MoveIR(-1, 0));
+  CHECK_FALSE(MoveIR(0, -1));
+  CHECK_FALSE(MoveIR(99999, 0));
+  CHECK_FALSE(MoveIR(x, x));
+  CHECK(IRIndexById(idx_) == x); // nothing moved
+
+  // X to the end: every id follows its item.
+  CHECK(MoveIR(x, z));
+  CHECK(IRIndexById(idx_) == z);
+  CHECK(IRIndexById(idy) == x);
+  CHECK(IRIndexById(idz) == y);
+  CHECK(IRNameAt(z) == "Order X");
+  CHECK(IRFileAt(z) == "ir/ir_x__OrderX.wav");
+  CHECK(IRNameAt(x) == "Order Y");
+  const IRShaping s = IRShapingById(idx_);
+  CHECK(s.trimDb == doctest::Approx(-3.0));
+  CHECK(s.lowCutHz == doctest::Approx(80.0));
+
+  // And back to where it started.
+  CHECK(MoveIR(z, x));
+  CHECK(IRIndexById(idx_) == x);
+  CHECK(IRIndexById(idy) == y);
+  CHECK(IRIndexById(idz) == z);
+  CHECK(IRNameAt(x) == "Order X");
+
+  SetIRShaping(x, 0.0, 0.0, 0.0); // leave the shaping as we found it
+  DeleteIR(z);
+  DeleteIR(y);
+  DeleteIR(x);
+}
+
 TEST_CASE("Imported pedals get stable, monotonic, non-reused PRE-capture indices")
 {
   using namespace volum::custom;

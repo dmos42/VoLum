@@ -364,7 +364,9 @@ public:
 
     // Double-clicking a Manage row runs its primary action (recall preset /
     // select IR / load pedal) and closes. Icons behave like a single click.
-    if (mPopupOpen || mScreen == volum::custom::Screen::Builder)
+    // In selection mode a double-click must never recall anything behind the
+    // user's back: it lands as one more click on the checkbox.
+    if (mPopupOpen || mScreen == volum::custom::Screen::Builder || mSelectMode)
     {
       OnMouseDown(x, y, mod);
       return;
@@ -489,6 +491,10 @@ private:
     kAddFile,
     kBuilderSave,
     kEditName,
+    kSelectToggle, // enter/leave the IR multi-select mode
+    kSelectAll,
+    kSelectNone,
+    kBatchDelete,
     kCabNameBase = 70, // [kCabNameBase, +kNumCabSlots) cab-slot rename chips
     kArtBase = 80, // [kArtBase, kArtBase + kNumCustomArts) art swatch picks
     // Row-indexed families, each "base + row index". Spaced by kActionStride
@@ -503,6 +509,8 @@ private:
     kRowRenameBase = volum::custom::ActionBase(volum::custom::ActionFamily::Rename),
     kRowDeleteBase = volum::custom::ActionBase(volum::custom::ActionFamily::Delete),
     kRowIrCfgBase = volum::custom::ActionBase(volum::custom::ActionFamily::IrCfg),
+    kRowIrUpBase = volum::custom::ActionBase(volum::custom::ActionFamily::IrMoveUp),
+    kRowIrDownBase = volum::custom::ActionBase(volum::custom::ActionFamily::IrMoveDown),
     kPopupBase = volum::custom::ActionBase(volum::custom::ActionFamily::Popup)
   };
 
@@ -601,6 +609,8 @@ private:
     mPopupOpen = false;
     mTextTarget = TextTarget::None;
     mError.clear();
+    mSelectMode = false;
+    mSelectIds.clear();
   }
 
   void ReloadList()
@@ -617,6 +627,44 @@ private:
     }
     if (mSel >= (int)mItems.size())
       mSel = mItems.empty() ? -1 : (int)mItems.size() - 1;
+    // Drop selected ids whose row disappeared (deleted here or in another editor
+    // instance) so the batch count never promises more than the list still holds.
+    mSelectIds.erase(std::remove_if(mSelectIds.begin(), mSelectIds.end(),
+                                    [this](const std::string& id) { return RowIndexById(id) < 0; }),
+                     mSelectIds.end());
+  }
+
+  // ---- IR multi-select (see DrawManage) ----
+
+  bool RowSelected(int idx) const
+  {
+    const std::string id = RowIdAt(idx);
+    return !id.empty() && std::find(mSelectIds.begin(), mSelectIds.end(), id) != mSelectIds.end();
+  }
+
+  void ToggleRowSelected(int idx)
+  {
+    const std::string id = RowIdAt(idx);
+    if (id.empty())
+      return; // a pre-id library entry has nothing stable to remember
+    const auto it = std::find(mSelectIds.begin(), mSelectIds.end(), id);
+    if (it != mSelectIds.end())
+      mSelectIds.erase(it);
+    else
+      mSelectIds.push_back(id);
+    SetDirty(false);
+  }
+
+  void SelectAllRows()
+  {
+    mSelectIds.clear();
+    for (int i = 0; i < (int)mItems.size(); ++i)
+    {
+      const std::string id = RowIdAt(i);
+      if (!id.empty())
+        mSelectIds.push_back(id);
+    }
+    SetDirty(false);
   }
 
   // Stable id of the item at a row, and the row an id is at now.
@@ -706,6 +754,121 @@ private:
     // the first left the audio thread on a payload that no longer exists.
     if (mApplyRigRepair)
       mApplyRigRepair();
+  }
+
+  // The multi-select counterpart of the kDelete path: one confirmation for the
+  // whole selection, one registry pass, one save - and, for every selected IR that
+  // is sounding right now, one plan+repair pair so the lanes come off the deleted
+  // payloads exactly as a per-row delete would have moved them.
+  void ApplyBatchDelete()
+  {
+    using namespace volum::custom;
+    // Re-resolve at apply time: the confirm modal can sit open while another
+    // editor deletes one of the selected rows (same guard as the single delete).
+    std::vector<std::string> ids;
+    std::vector<std::string> names;
+    for (const auto& id : mSelectIds)
+    {
+      const int idx = IRIndexById(id);
+      if (idx >= 0)
+      {
+        ids.push_back(id);
+        names.push_back(IRNameAt(idx));
+      }
+    }
+    if (ids.empty())
+    {
+      ReloadList();
+      mSel = -1;
+      mSelectIds.clear();
+      SetDirty(false);
+      return;
+    }
+
+    // The plan callback composes "Delete IR "name"?" + [in-use note] + " This
+    // cannot be undone."; the in-use note is what the batch body keeps, reworded
+    // from "It is convolving..." to name the IR, since "it" would read ambiguous
+    // with several rows in one prompt.
+    std::string inUse;
+    for (size_t i = 0; i < ids.size(); ++i)
+    {
+      if (!mPlanRigRepair)
+        break;
+      const std::string body = mPlanRigRepair(RigKind(), ids[i], names[i]);
+      const std::string head = "Delete IR \"" + names[i] + "\"?";
+      const std::string tail = " This cannot be undone.";
+      if (body.size() <= head.size() + tail.size() || body.compare(0, head.size(), head) != 0
+          || body.compare(body.size() - tail.size(), tail.size(), tail) != 0)
+        continue; // unexpected shape: leave the note out rather than paste it wrong
+      std::string note = body.substr(head.size(), body.size() - head.size() - tail.size());
+      const std::string pronoun = " It is ";
+      const size_t at = note.find(pronoun);
+      if (at != std::string::npos)
+        note.replace(at, pronoun.size(), " \"" + names[i] + "\" is ");
+      inUse += note;
+    }
+
+    char head[96];
+    std::snprintf(head, sizeof(head), "Delete %d custom IRs? This cannot be undone.", (int)ids.size());
+    const std::string body = std::string(head) + inUse;
+
+    auto doBatchDelete = [this, ids, names]() {
+      std::vector<std::string> live;
+      for (const auto& id : ids)
+        if (volum::custom::IRIndexById(id) >= 0)
+          live.push_back(id);
+      if (live.empty())
+      {
+        mError = "The selected IRs are no longer in your library.";
+        ReloadList();
+        mSel = -1;
+        mSelectIds.clear();
+        SetDirty(false);
+        return;
+      }
+      volum::custom::DeleteIRsByIds(live);
+      // Move each lane off the payload it was convolving. Planning reads the
+      // sounding rig, not the library, so doing this after the registry pass is
+      // the same answer a single delete would have computed - and only one IR can
+      // hold a lane, so the pairs never repair the same lane twice.
+      for (size_t i = 0; i < live.size(); ++i)
+      {
+        if (mPlanRigRepair)
+          (void)mPlanRigRepair(RigKind(), live[i], i < names.size() ? names[i] : "");
+        if (mApplyRigRepair)
+          mApplyRigRepair();
+      }
+      ReportLibraryWriteFailure();
+      ReloadList();
+      mSel = -1;
+      mSelectIds.clear();
+      NotifyChanged();
+      SetDirty(false);
+    };
+    if (mConfirm)
+      mConfirm(body, doBatchDelete, "Delete");
+    else
+      doBatchDelete();
+  }
+
+  // One step of IR reordering (see MoveIR). The selection and the shaping follow
+  // the ids; only the row order changes. No-op in selection mode, where the row
+  // body is the checkbox.
+  void MoveIrRow(int idx, int delta)
+  {
+    if (mManageKind != ManageKind::IR || mSelectMode)
+      return;
+    const int to = idx + delta;
+    if (idx < 0 || to < 0 || idx >= (int)mItems.size() || to >= (int)mItems.size())
+      return;
+    const std::string id = RowIdAt(idx);
+    if (volum::custom::MoveIR(idx, to))
+    {
+      ReloadList();
+      mSel = RowIndexById(id);
+      NotifyChanged();
+    }
+    SetDirty(false);
   }
 
   void NotifyChanged()
@@ -1012,9 +1175,23 @@ private:
       OpenIrSettingsPopup(action - kRowIrCfgBase, rect);
       return;
     }
+    if (action >= kRowIrUpBase && action < kRowIrUpBase + volum::custom::kActionStride)
+    {
+      MoveIrRow(action - kRowIrUpBase, -1);
+      return;
+    }
+    if (action >= kRowIrDownBase && action < kRowIrDownBase + volum::custom::kActionStride)
+    {
+      MoveIrRow(action - kRowIrDownBase, +1);
+      return;
+    }
     if (action >= kRowBase && action < kRowBase + volum::custom::kActionStride)
     {
-      mSel = action - kRowBase;
+      const int idx = action - kRowBase;
+      if (mSelectMode && mManageKind == ManageKind::IR)
+        ToggleRowSelected(idx); // the row body is the checkbox in selection mode
+      else
+        mSel = idx;
       SetDirty(false);
       return;
     }
@@ -1111,6 +1288,26 @@ private:
           else
             doDelete();
         }
+        break;
+      case kSelectToggle:
+        // Leaving the mode drops the selection: a half-remembered set of checks
+        // across list changes is exactly the wrong-row risk this overlay guards
+        // against everywhere else.
+        mSelectMode = !mSelectMode;
+        mSelectIds.clear();
+        SetDirty(false);
+        break;
+      case kSelectAll:
+        if (mSelectMode)
+          SelectAllRows();
+        break;
+      case kSelectNone:
+        mSelectIds.clear();
+        SetDirty(false);
+        break;
+      case kBatchDelete:
+        if (mSelectMode && !mSelectIds.empty())
+          ApplyBatchDelete();
         break;
       default: break;
     }
@@ -1597,11 +1794,14 @@ private:
   void DrawManage(IGraphics& g, const IRECT& body)
   {
     const bool presets = (mManageKind == ManageKind::Presets);
+    const bool irSelect = (mManageKind == ManageKind::IR);
+    const bool checking = irSelect && mSelectMode;
     const std::string deleteTip = std::string("Delete ") + ItemNoun();
     const std::string renameTip = std::string("Rename ") + ItemNoun();
-    const char* rowTip = presets ? "Double-click to recall this preset"
-                                 : (mManageKind == ManageKind::IR ? "Double-click to use on the focused cab"
-                                                                  : "Double-click to load this pedal");
+    const char* rowTip = checking ? "Click to check or uncheck this IR"
+                                  : presets ? "Double-click to recall this preset"
+                                            : (mManageKind == ManageKind::IR ? "Double-click to use on the focused cab"
+                                                                             : "Double-click to load this pedal");
 
     char sub[160];
     if (presets)
@@ -1612,14 +1812,40 @@ private:
       std::snprintf(sub, sizeof(sub), "shown under CUSTOM in the PRE pedal menu");
     g.DrawText(IText(11.f, VoLumColors::TEAL, "Josefin-Bold", EAlign::Near, EVAlign::Top), sub, body.GetFromTop(14.f));
 
-    // Single top action button: save-as-new (presets) or import (IR / pedals).
+    // Top action row. IRs additionally get a Select toggle on the right: the
+    // multi-select mode swaps the row icons for checkboxes and trades the import
+    // button for a Select all / None / Delete (N) bar. One confirmation covers the
+    // whole selection; delete-while-playing repair is planned per deleted IR.
+    const float selBtnW = irSelect ? 78.f : 0.f;
     const char* addLabel = presets ? "+  Save current as new"
-                                   : (mManageKind == ManageKind::IR ? "+  Import IR (.wav)" : "+  Import pedal (.nam)");
-    const IRECT addBtn(body.L, body.T + 20.f, body.R, body.T + 48.f);
+                                   : (irSelect ? "+  Import IR (.wav)" : "+  Import pedal (.nam)");
+    const IRECT addBtn(body.L, body.T + 20.f, body.R - (irSelect ? selBtnW + 8.f : 0.f), body.T + 48.f);
     const char* addTip =
       presets ? "Save the current settings as a new preset"
-              : (mManageKind == ManageKind::IR ? "Import a .wav impulse response" : "Import a .nam pedal capture");
-    DrawButton(g, addBtn, addLabel, kAdd, true, false, false, addTip);
+              : (irSelect ? "Import a .wav impulse response" : "Import a .nam pedal capture");
+    if (!checking)
+      DrawButton(g, addBtn, addLabel, kAdd, true, false, false, addTip);
+    if (irSelect)
+    {
+      const IRECT selBtn(body.R - selBtnW, body.T + 20.f, body.R, body.T + 48.f);
+      DrawButton(g, selBtn, mSelectMode ? "Done" : "Select", kSelectToggle, false, mSelectMode, false,
+                 mSelectMode ? "Leave selection mode" : "Select several IRs to delete them together");
+    }
+    if (checking)
+    {
+      char delLabel[32];
+      std::snprintf(delLabel, sizeof(delLabel), "Delete (%d)", (int)mSelectIds.size());
+      float x = body.L;
+      const IRECT allBtn(x, body.T + 20.f, x + 86.f, body.T + 48.f);
+      x = allBtn.R + 8.f;
+      DrawButton(g, allBtn, "Select all", kSelectAll, false, false, false, "Check every IR in the list");
+      const IRECT noneBtn(x, body.T + 20.f, x + 64.f, body.T + 48.f);
+      x = noneBtn.R + 8.f;
+      DrawButton(g, noneBtn, "None", kSelectNone, false, false, false, "Clear the selection");
+      const IRECT delBtn(x, body.T + 20.f, x + 120.f, body.T + 48.f);
+      DrawButton(g, delBtn, delLabel, kBatchDelete, true, false, mSelectIds.empty(),
+                 "Delete the checked IRs, after one confirmation");
+    }
 
     // Scrollable list filling the rest of the panel; per-row inline icons.
     const IRECT listArea(body.L, addBtn.B + 10.f, body.R, body.B - 26.f);
@@ -1661,32 +1887,71 @@ private:
           g.FillCircle(VoLumColors::GOLD, row.L + 10.f, row.MH(), 3.f);
         }
 
+        // Selection mode: a checkbox replaces the icon strip; the row body toggles.
+        if (checking)
+        {
+          const bool checked = RowSelected(i);
+          const IRECT cb(row.L + 4.f, row.T + 4.f, row.L + 20.f, row.B - 4.f);
+          g.DrawRect(checked ? VoLumColors::AMBER : VoLumColors::FRAME, cb, nullptr, 1.3f);
+          if (checked)
+          {
+            g.FillRect(IColor(70, 232, 168, 92), cb.GetPadded(-2.f));
+            DrawCheckGlyph(g, cb, IColor(245, 14, 16, 22));
+          }
+        }
+
         // Inline icons, right-aligned: [overwrite?] [pen] [trash]. Added to the
         // hotspot list BEFORE the row body so an icon click wins over "select".
+        // Selection mode draws none of them (the checkbox replaces the strip) but
+        // keeps the same reservations, so the text column never jumps.
         float ix = row.R - iconW;
-        const IRECT trash(ix, row.T, ix + iconW, row.B);
-        DrawBinGlyph(g, trash, VoLumColors::CREAM_DIM);
-        if (rowVisible)
-          AddHotspot(trash, kRowDeleteBase + i, deleteTip.c_str());
+        if (!checking)
+        {
+          const IRECT trash(ix, row.T, ix + iconW, row.B);
+          DrawBinGlyph(g, trash, VoLumColors::CREAM_DIM);
+          if (rowVisible)
+            AddHotspot(trash, kRowDeleteBase + i, deleteTip.c_str());
+        }
         ix -= iconW;
-        const IRECT pen(ix, row.T, ix + iconW, row.B);
-        DrawPenGlyph(g, pen, VoLumColors::CREAM_DIM);
-        if (rowVisible)
-          AddHotspot(pen, kRowRenameBase + i, renameTip.c_str());
+        if (!checking)
+        {
+          const IRECT pen(ix, row.T, ix + iconW, row.B);
+          DrawPenGlyph(g, pen, VoLumColors::CREAM_DIM);
+          if (rowVisible)
+            AddHotspot(pen, kRowRenameBase + i, renameTip.c_str());
+        }
         if (mManageKind == ManageKind::IR)
         {
           ix -= iconW;
-          const IRECT gear(ix, row.T, ix + iconW, row.B);
-          // A tinted gear when this IR carries a non-default trim/cut, so a shaped
-          // IR reads as edited at a glance.
-          const volum::custom::IRShaping s = volum::custom::IRShapingAt(i);
-          const bool shaped = (s.trimDb != 0.0) || (s.lowCutHz > 0.0) || (s.highCutHz > 0.0);
-          DrawGearGlyph(g, gear, shaped ? VoLumColors::GOLD : VoLumColors::CREAM_DIM);
-          if (rowVisible)
-            AddHotspot(gear, kRowIrCfgBase + i, "Level, low-cut & high-cut for this IR");
+          if (!checking)
+          {
+            const IRECT gear(ix, row.T, ix + iconW, row.B);
+            // A tinted gear when this IR carries a non-default trim/cut, so a shaped
+            // IR reads as edited at a glance.
+            const volum::custom::IRShaping s = volum::custom::IRShapingAt(i);
+            const bool shaped = (s.trimDb != 0.0) || (s.lowCutHz > 0.0) || (s.highCutHz > 0.0);
+            DrawGearGlyph(g, gear, shaped ? VoLumColors::GOLD : VoLumColors::CREAM_DIM);
+            if (rowVisible)
+              AddHotspot(gear, kRowIrCfgBase + i, "Level, low-cut & high-cut for this IR");
+            // Reorder arrows, leftmost of the icon strip: [up] [down] [gear] [pen]
+            // [trash]. References to a custom IR are its id, not its row, so moving
+            // rows cannot retarget a lane or a saved preset.
+            ix -= iconW;
+            const IRECT up(ix, row.T, ix + iconW, row.B);
+            const bool canUp = i > 0;
+            DrawArrowGlyph(g, up, true, canUp ? VoLumColors::CREAM_DIM : VoLumColors::FRAME);
+            if (rowVisible && canUp)
+              AddHotspot(up, kRowIrUpBase + i, "Move this IR up");
+            ix -= iconW;
+            const IRECT down(ix, row.T, ix + iconW, row.B);
+            const bool canDown = i + 1 < (int)mItems.size();
+            DrawArrowGlyph(g, down, false, canDown ? VoLumColors::CREAM_DIM : VoLumColors::FRAME);
+            if (rowVisible && canDown)
+              AddHotspot(down, kRowIrDownBase + i, "Move this IR down");
+          }
         }
         ix -= iconW;
-        if (presets)
+        if (presets && !checking)
         {
           const IRECT ovr(ix, row.T, ix + iconW, row.B);
           DrawOverwriteGlyph(g, ovr, VoLumColors::CREAM_DIM);
@@ -1695,7 +1960,7 @@ private:
           ix -= iconW;
         }
 
-        const IRECT nameR(row.L + (sel ? 20.f : 12.f), row.T, ix - 6.f, row.B);
+        const IRECT nameR(row.L + (checking ? 26.f : (sel ? 20.f : 12.f)), row.T, ix - 6.f, row.B);
         g.PathClipRegion(nameR);
         // IR / pedal rows show the exact source filename as a dim subtitle so
         // people can see where the entry was imported from (rename never touches
@@ -1747,7 +2012,8 @@ private:
       const char* hint = presets
                            ? "Double-click a row to recall. Icons: overwrite / rename / delete."
                            : (mManageKind == ManageKind::IR
-                                ? "Import a .wav, then double-click to convolve it with the focused DIRECT capture."
+                                ? (checking ? "Click rows to check them, then Delete (N). Arrows wait until Done."
+                                            : "Import a .wav, double-click to use it, arrows to reorder.")
                                 : "Import a .nam capture of your pre-amp gear. Appears under CUSTOM in the PRE menu.");
       g.DrawText(IText(9.5f, VoLumColors::CREAM_DIM, "Josefin-Sans", EAlign::Near, EVAlign::Middle), hint, hintR);
     }
@@ -2092,12 +2358,39 @@ private:
     g.DrawCircle(col, cx, cy, rIn, nullptr, t);
   }
 
+  // Check mark inside a selection checkbox (the box itself is drawn by the caller).
+  static void DrawCheckGlyph(IGraphics& g, const IRECT& r, const IColor& col)
+  {
+    const float cx = r.MW(), cy = r.MH();
+    g.DrawLine(col, cx - 3.5f, cy, cx - 1.f, cy + 3.f, nullptr, 1.6f);
+    g.DrawLine(col, cx - 1.f, cy + 3.f, cx + 4.f, cy - 3.f, nullptr, 1.6f);
+  }
+
+  // Up/down reorder chevron-arrow for the IR rows. `enabled` dims the glyph when
+  // the row is already at that end of the list (no hotspot is added either).
+  static void DrawArrowGlyph(IGraphics& g, const IRECT& r, bool up, const IColor& col)
+  {
+    const float cx = r.MW(), cy = r.MH();
+    const float t = 1.3f;
+    const float tip = up ? cy - 5.f : cy + 5.f; // the point
+    const float base = up ? cy + 5.f : cy - 5.f; // the shaft's other end
+    const float hy = up ? cy - 1.f : cy + 1.f; // where the head meets the shaft
+    g.DrawLine(col, cx, base, cx, tip, nullptr, t);
+    g.DrawLine(col, cx - 3.5f, hy, cx, tip, nullptr, t);
+    g.DrawLine(col, cx + 3.5f, hy, cx, tip, nullptr, t);
+  }
+
   volum::custom::Screen mScreen = volum::custom::Screen::Presets;
   ManageKind mManageKind = ManageKind::Presets;
   int mAmpIdx = 0;
   std::string mAmpName;
   std::vector<std::string> mItems;
   int mSel = -1;
+  // IR multi-select: mode flag plus the checked rows' ids. Selection is remembered
+  // by id (never row) for the same reason delete confirms are - the list is
+  // process-global and can shift under the panel while it is open.
+  bool mSelectMode = false;
+  std::vector<std::string> mSelectIds;
   std::string mError; // transient validation/name banner (Manage + Builder)
   volum::custom::CustomAmp mBuilderAmp;
   std::vector<std::pair<IRECT, int>> mHotspots;

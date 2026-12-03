@@ -34,6 +34,8 @@ enum class ActionFamily
   Rename, // manage inline pen icon
   Delete, // manage inline trash icon
   IrCfg, // manage inline gear icon (IRs)
+  IrMoveUp, // manage inline up arrow (IR reorder)
+  IrMoveDown, // manage inline down arrow (IR reorder)
   FileSpeaker, // builder capture -> cab slot
   FileChannel, // builder capture -> channel
   FileRemove, // builder capture removal
