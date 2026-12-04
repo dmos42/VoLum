@@ -116,13 +116,15 @@ TEST_CASE("EParam indices are contiguous from kInputLevel through kNumParams")
   CHECK(kChorusTone == kChorusDepth + 1);
   CHECK(kChorusWidth == kChorusTone + 1);
   CHECK(kChorusMix == kChorusWidth + 1);
-
   CHECK(kToneMidFreq == kChorusMix + 1);
   CHECK(kToneMidQ == kToneMidFreq + 1);
   CHECK(kSupportToneMidFreq == kToneMidQ + 1);
   CHECK(kSupportToneMidQ == kSupportToneMidFreq + 1);
-  CHECK(kNumParams == kSupportToneMidQ + 1);
+  CHECK(kMasterVolume == kSupportToneMidQ + 1);
+  CHECK(kMasterMute == kMasterVolume + 1);
+  CHECK(kNumParams == kMasterMute + 1);
   CHECK(kToneMidFreq >= kVoLumChunkParamPrefixCount);
+  CHECK(kMasterVolume >= kVoLumChunkParamPrefixCount);
 }
 
 TEST_CASE("EParam: total count is stable")
@@ -137,10 +139,12 @@ TEST_CASE("EParam: total count is stable")
   // Transpose-engine rework appended kPrePitchTransChar (Drop/Instant): 90 -> 91.
   // Delay tempo sync appended kDelaySync + kDelayDivision: 91 -> 93.
   // POST Chorus pedal appended 7 params (Active, Mode, Rate, Depth, Tone, Width,
-  // Mix): 93 -> 100. The chunk prefix stays frozen at 93 - anything past it is
-  // id-tail JSON only, which is what makes this append safe for 1.2.2 readers.
-  // Variable-Q mid EQ appended 4 params (MidFreq, MidQ + SUPPORT twins): 100 -> 104.
-  CHECK(kNumParams == 104);
+  // Mix): 93 -> 100. Variable-Q mid EQ appended 4 params (MidFreq, MidQ +
+  // SUPPORT twins): 100 -> 104. Global Master Volume & Mute appended 2 params
+  // (kMasterVolume, kMasterMute): 104 -> 106. The chunk prefix stays frozen
+  // at 93 - anything past it is id-tail JSON only, which is what makes this
+  // append safe for 1.2.2 readers.
+  CHECK(kNumParams == 106);
   CHECK(kVoLumChunkParamPrefixCount == 93);
   CHECK(kNumParams >= kVoLumChunkParamPrefixCount);
 }

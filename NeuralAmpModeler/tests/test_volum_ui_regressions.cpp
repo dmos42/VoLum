@@ -4101,6 +4101,7 @@ const std::vector<DblRow>& DoubleClickDecisions()
     // The panel's rows and choices carry no parameter: a second press is a no-op.
     {"VoLumLinuxAudioPanel.h", "VoLumLinuxAudioPanelControl", DblDecision::Drops},
     {"VoLumListMenu.h", "VoLumListMenuControl", DblDecision::Drops},
+    {"VoLumMasterFaderControl.h", "VoLumMasterFaderControl", DblDecision::OwnDblClickGated},
     {"VoLumMidiFootswitch.h", "VoLumMidiFootswitchControl", DblDecision::OwnDblClick},
     {"VoLumNameDialog.h", "VoLumNameDialogControl", DblDecision::OwnDblClickGated},
     {"VoLumPackOverlay.h", "VoLumPackOverlayControl", DblDecision::Repeats},

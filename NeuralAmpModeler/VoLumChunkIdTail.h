@@ -36,6 +36,7 @@
 
 #include "VoLumAmpSettingsJson.h" // CustomScenesToJson / CustomScenesFromJson
 #include "VoLumAmpeteCatalog.h"
+#include "VoLumMasterVolume.h"
 #include "VoLumMidi.h"
 #include "VoLumMidiLearn.h" // MidiLearnEntries{To,From}Json
 
@@ -207,6 +208,11 @@ struct ChunkIdTail
   // instance's scenes"; a missing key in an older tail means "leave them alone".
   // IdTailToJson deliberately ignores this bit, so it cannot change chunk bytes.
   bool customScenesPresent = false;
+  // Global per-instance Master Volume (+6..-40 dB) and Master Mute (additive;
+  // absent on older chunks -> defaults to 0.0 dB, unmuted).
+  double masterVolumeDb = kMasterVolumeDefaultDb;
+  bool masterMute = false;
+  bool masterPresent = false; // decode-only presence bit
 
   ChunkIdTail()
   {
@@ -546,13 +552,20 @@ inline nlohmann::json IdTailToJson(const ChunkIdTail& t)
     j["lockedPostDelay"] = DelayTailToJson(t.lockedPostDelay);
   if (t.lockedPostChorus.present)
     j["lockedPostChorus"] = ChorusTailToJson(t.lockedPostChorus);
-  // Omitted entirely when this project never focused a custom amp, so a chunk
-  // written on factory amps is byte-identical to a 1.2.x one apart from the schema.
+  // Omitted entirely when this project never focused a custom amp; older
+  // readers ignore unknown id-tail keys such as masterDb / masterMute.
   if (!t.customScenes.empty())
     j["customScenes"] = CustomScenesToJson(t.customScenes);
   // Same byte-economy for MIDI Learn: an instance with no bindings writes no key.
   if (!t.midiLearn.empty())
     j["learn"] = MidiLearnEntriesToJson(t.midiLearn);
+  // Master Volume travels only for instances whose fader left unity or whose mute
+  // is on; older readers ignore unknown id-tail keys.
+  if (t.masterPresent)
+  {
+    j["masterDb"] = QuantizeMasterDb(t.masterVolumeDb);
+    j["masterMute"] = t.masterMute;
+  }
   return j;
 }
 
@@ -628,6 +641,20 @@ inline ChunkIdTail IdTailFromJson(const nlohmann::json& j)
   }
   if (j.contains("learn"))
     t.midiLearn = MidiLearnEntriesFromJson(j["learn"]);
+  if (j.contains("masterDb") && j["masterDb"].is_number())
+  {
+    const double db = j["masterDb"].get<double>();
+    if (std::isfinite(db))
+    {
+      t.masterVolumeDb = QuantizeMasterDb(db);
+      t.masterPresent = true;
+    }
+  }
+  if (j.contains("masterMute") && j["masterMute"].is_boolean())
+  {
+    t.masterMute = j["masterMute"].get<bool>();
+    t.masterPresent = true;
+  }
   return t;
 }
 

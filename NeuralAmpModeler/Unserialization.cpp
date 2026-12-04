@@ -631,6 +631,16 @@ int NeuralAmpModeler::_UnserializeStateWithKnownVersion(const iplug::IByteChunk&
   }
 
   bool configApplied = false;
+  // Master Volume / Mute sit past the frozen param prefix and travel only in
+  // id-tail JSON; reset to unity unmuted before the tail applies its values so a
+  // legacy chunk never inherits stale attenuation or mute from a previous
+  // instance state. This fork's hardened restore validates the tail BEFORE it
+  // applies anything, so the reset waits for the same gate - a rejected chunk
+  // leaves the instance exactly as it was, master fader included.
+  const auto ResetMasterVolumeParams = [this]() {
+    GetParam(kMasterVolume)->Set(volum::kMasterVolumeDefaultDb);
+    GetParam(kMasterMute)->Set(0.0);
+  };
 
   // VoLum: per-amp settings tail after serialized params (v0.7.15+ and VoLum 0.1.x)
   if (volum::ChunkUses0700SerializedConfig(version) || volum::ChunkUses0600SerializedConfig(version)
@@ -740,6 +750,7 @@ int NeuralAmpModeler::_UnserializeStateWithKnownVersion(const iplug::IByteChunk&
 
     _UnserializeApplyConfig(config);
     configApplied = true;
+    ResetMasterVolumeParams();
     if (perAmpTailComplete)
     {
       mVolumAmpIdx = selection.ampIdx;
@@ -825,6 +836,11 @@ int NeuralAmpModeler::_UnserializeStateWithKnownVersion(const iplug::IByteChunk&
       // authoritative and clears scenes left over in this instance.
       if (idTail.customScenesPresent)
         mVolumCustomScenes = idTail.customScenes;
+      if (idTail.masterPresent)
+      {
+        GetParam(kMasterVolume)->Set(idTail.masterVolumeDb);
+        GetParam(kMasterMute)->Set(idTail.masterMute ? 1.0 : 0.0);
+      }
     }
 
     // Scoped rather than assigned: UnserializeState now catches exceptions instead
@@ -930,7 +946,10 @@ int NeuralAmpModeler::_UnserializeStateWithKnownVersion(const iplug::IByteChunk&
   }
 
   if (!configApplied)
+  {
     _UnserializeApplyConfig(config);
+    ResetMasterVolumeParams();
+  }
 
   // Hosts also load state into an editor that is already open - project load with the
   // window up, undo, host preset switching - and that path never reached the applier,
@@ -960,6 +979,8 @@ int NeuralAmpModeler::_UnserializeStateWithUnknownVersion(const iplug::IByteChun
     return -1;
   }
   _UnserializeApplyConfig(config);
+  GetParam(kMasterVolume)->Set(volum::kMasterVolumeDefaultDb);
+  GetParam(kMasterMute)->Set(0.0);
   // Headerless NAM-era chunks carry parameters only, so there is no per-amp rig block
   // to apply. They still authoritatively mean "no custom VoLum amp": a chunk this
   // old must not inherit volum-settings.json's machine-global custom amp.

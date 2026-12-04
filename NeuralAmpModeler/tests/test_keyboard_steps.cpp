@@ -65,6 +65,7 @@ TEST_CASE("Keyboard step sizes")
     {kSupportToneMidFreq, 5.0, 1.0},
     {kToneMidQ, 0.05, 0.01},
     {kSupportToneMidQ, 0.05, 0.01},
+    {kMasterVolume, 0.5, 0.1},
   };
   for (const auto& row : rows)
   {

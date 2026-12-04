@@ -150,6 +150,12 @@ enum EParams
   kToneMidQ,
   kSupportToneMidFreq,
   kSupportToneMidQ,
+  // Global Master Volume + Mute (post-POST-chain, pre-safety-clip). Appended
+  // after the mid block, PAST the frozen prefix: not stored in presets /
+  // VoLumAmpSettings; persisted per-instance in id-tail JSON (plugin) and in
+  // volum-settings.json (standalone). Never marks a preset dirty.
+  kMasterVolume,
+  kMasterMute,
   kNumParams
 };
 
