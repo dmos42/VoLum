@@ -9,17 +9,18 @@
 
 VoLum 1.3.1 for Linux, x86_64: the VST3 a DAW loads, the LV2 and CLAP the other hosts load,
 and a stand-alone that needs no DAW at all.
-The amp is the one [v1.3.1-linux.19](https://github.com/dmos42/VoLum/releases/tag/v1.3.1-linux.19)
+The amp is the one [v1.3.1-linux.21](https://github.com/dmos42/VoLum/releases/tag/v1.3.1-linux.21)
 shipped - the POST chorus pedal's **Phaser, Flanger and Rotary** voices
 ([guitarlum/VoLum#33](https://github.com/guitarlum/VoLum/issues/33)),
 the **movable, variable-Q mid** with MID FREQ and MID Q knobs on both lanes
-([guitarlum/VoLum#34](https://github.com/guitarlum/VoLum/issues/34)), and **MIDI learn** on
-any continuous knob ([guitarlum/VoLum#15](https://github.com/guitarlum/VoLum/issues/15)).
-Every audio path in this build is bit for bit the one that release rendered: what changed
-lives in how the port is verified, not in how it sounds. The net is what is new, under
-"The test suite gates the branch now" below - the doctest suite runs on this branch in CI
-for the first time, the golden DSP hashes carry a Linux column, and the chorus delay
-floors are pinned by a test.
+([guitarlum/VoLum#34](https://github.com/guitarlum/VoLum/issues/34)), **MIDI learn** on
+any continuous knob ([guitarlum/VoLum#15](https://github.com/guitarlum/VoLum/issues/15)),
+and the amp panel's IN and OUT meters back at the knob row's ends. Every audio path in
+this build is bit for bit the one that release rendered: what is new lives entirely in
+the custom IR library's own screen, under "The IR library manages itself in bulk now"
+below - multi-select delete and row reordering, the two things a library of imported
+.wavs made tedious one row at a time. The verification net from the last release ("The
+test suite gates the branch now") carries over, now at 1486 cases.
 
 Same amp as [v1.3.1-linux.11](https://github.com/dmos42/VoLum/releases/tag/v1.3.1-linux.11) —
 same 249 bundled captures, and the Wayland window and real-time scheduling work this page
@@ -32,7 +33,8 @@ Until this release the doctest suite that grew with the port never ran on `volum
 in CI: `ci.yml` covers `dev`, `main` and `release/**` only, on Windows and macOS legs, so
 every Linux-only regression reached a tag unnoticed. The `Linux AppImage` workflow gains a
 `doctest` job that builds the suite in the same gcc-12 container that publishes these
-binaries and runs all 1484 cases through `NeuralAmpModeler/scripts/run-tests-linux.sh`.
+binaries and runs all 1486 cases through `NeuralAmpModeler/scripts/run-tests-linux.sh` (the
+count has grown with the port - two cases cover the IR library's batch delete and reorder).
 The script tolerates exactly the cases listed in
 `NeuralAmpModeler/tests/ci-allowed-failures-linux.txt` - today only the Windows-chrome
 case, which needs a Windows resource a Linux runner does not have - and turns red both on
@@ -67,6 +69,32 @@ ends again**. They flanked the row when it ended at OUTPUT's sixth column; the m
 mid inserted MID Hz and MID Q, and the OUT meter with its caption ended up parked on
 top of the TREBLE knob while the IN strip slid against the amp-list sidebar. The row is
 anchored at its real edges now.
+
+## The IR library manages itself in bulk now
+
+The custom IR screen (F7, then Manage...) was strictly one row at a time: one trash
+click, one "are you sure", one delete. A library of a dozen imported .wav files meant a
+dozen round trips, and the only way to influence the order of the list was the order of
+the imports. Both change:
+
+- **Multi-select delete.** A **Select** toggle sits beside Import. In selection mode
+  every row wears a checkbox (a click on the row toggles it, and a double-click can no
+  longer recall anything behind your back), **Select all** and **None** set the list at
+  once, and **Delete (N)** asks once - "Delete N custom IRs? This cannot be undone." -
+  naming, for each checked IR that is currently convolving MAIN or SUPPORT, the same
+  consequence the single delete would have named. Confirm removes them in one registry
+  pass with one save, and moves the sounding lanes off the deleted payloads exactly as
+  a per-row delete would have. The selection is remembered by id, never by row, so a
+  list that shifts while the prompt is open cannot retarget the batch.
+- **Row reordering.** In normal mode each IR row carries up/down arrows (leftmost of
+  the icon strip, dimmed at the ends). Reordering is safe while an IR sounds: every
+  reference to a custom IR is its id - the sounding lane's, the saved presets' - never
+  its row, and each IR's trim and low/high cuts travel with it.
+
+The presets and pedals screens are untouched; they keep their per-row overwrite, rename
+and delete. Two new cases in the doctest suite cover the batch delete (unknown and empty
+ids are skipped, a second pass removes nothing) and the reorder (every id, name, file
+and shaping stays with its item).
 
 ## What is on this page, and who made it
 
