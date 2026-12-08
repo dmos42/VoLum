@@ -9,18 +9,17 @@
 
 VoLum 1.3.1 for Linux, x86_64: the VST3 a DAW loads, the LV2 and CLAP the other hosts load,
 and a stand-alone that needs no DAW at all.
-The amp is the one [v1.3.1-linux.21](https://github.com/dmos42/VoLum/releases/tag/v1.3.1-linux.21)
+The amp is the one [v1.3.1-linux.22](https://github.com/dmos42/VoLum/releases/tag/v1.3.1-linux.22)
 shipped - the POST chorus pedal's **Phaser, Flanger and Rotary** voices
 ([guitarlum/VoLum#33](https://github.com/guitarlum/VoLum/issues/33)),
 the **movable, variable-Q mid** with MID FREQ and MID Q knobs on both lanes
 ([guitarlum/VoLum#34](https://github.com/guitarlum/VoLum/issues/34)), **MIDI learn** on
 any continuous knob ([guitarlum/VoLum#15](https://github.com/guitarlum/VoLum/issues/15)),
-and the amp panel's IN and OUT meters back at the knob row's ends. Every audio path in
-this build is bit for bit the one that release rendered: what is new lives entirely in
-the custom IR library's own screen, under "The IR library manages itself in bulk now"
-below - multi-select delete and row reordering, the two things a library of imported
-.wavs made tedious one row at a time. The verification net from the last release ("The
-test suite gates the branch now") carries over, now at 1486 cases.
+the amp panel's IN and OUT meters back at the knob row's ends, and the IR library's
+Select mode and reorder arrows. Every audio path in this build is bit for bit the one
+that release rendered: what changed is hardening - a code review of the new IR
+turned up four small defects, fixed under "The IR tools, reviewed" below, and the
+batch-delete copy moved into unit-tested code. The doctest suite is at 1487 cases.
 
 Same amp as [v1.3.1-linux.11](https://github.com/dmos42/VoLum/releases/tag/v1.3.1-linux.11) —
 same 249 bundled captures, and the Wayland window and real-time scheduling work this page
@@ -33,8 +32,9 @@ Until this release the doctest suite that grew with the port never ran on `volum
 in CI: `ci.yml` covers `dev`, `main` and `release/**` only, on Windows and macOS legs, so
 every Linux-only regression reached a tag unnoticed. The `Linux AppImage` workflow gains a
 `doctest` job that builds the suite in the same gcc-12 container that publishes these
-binaries and runs all 1486 cases through `NeuralAmpModeler/scripts/run-tests-linux.sh` (the
-count has grown with the port - two cases cover the IR library's batch delete and reorder).
+binaries and runs all 1487 cases through `NeuralAmpModeler/scripts/run-tests-linux.sh` (the
+count has grown with the port - the IR library's batch delete, reorder and confirm copy
+are covered).
 The script tolerates exactly the cases listed in
 `NeuralAmpModeler/tests/ci-allowed-failures-linux.txt` - today only the Windows-chrome
 case, which needs a Windows resource a Linux runner does not have - and turns red both on
@@ -92,9 +92,39 @@ the imports. Both change:
   its row, and each IR's trim and low/high cuts travel with it.
 
 The presets and pedals screens are untouched; they keep their per-row overwrite, rename
-and delete. Two new cases in the doctest suite cover the batch delete (unknown and empty
-ids are skipped, a second pass removes nothing) and the reorder (every id, name, file
-and shaping stays with its item).
+and delete. New cases in the doctest suite cover the batch delete (unknown and empty
+ids are skipped, a second pass removes nothing), the reorder (every id, name, file
+and shaping stays with its item) and the confirm copy itself.
+
+## The IR tools, reviewed
+
+A pass over the v22 code turned up four small defects, all fixed:
+
+- **A failed library write during a reorder was silent.** Moving a row reorders the
+  registry in memory first and saves second, so a full or read-only disk left the rows
+  moved with the panel saying nothing - the one silence the delete paths learned never
+  to keep. The reorder now reports a failed write like they do.
+- **The batch prompt could mis-pair names.** The confirmation applies a selection that
+  another editor may have changed while it sat open; the surviving rows and their names
+  are now resolved together, not by parallel index.
+- **Rows from a library written before ids existed** have nothing stable to select by.
+  Their checkbox drew clickable and then quietly did nothing; it draws dimmed and
+  inert now.
+- **One selection vocabulary at a time** - entering Select mode clears the list's gold
+  selection dot instead of keeping both on screen.
+
+Alongside, the batch prompt's copy - lifting the in-use note out of a single-delete
+body and rewording "it" to name the IR - moved from the editor (which the test suite
+cannot compile) into `VoLumRigRepair.h` as two pure functions, `InUseNoteFromPlanBody`
+and `BatchDeleteBody`, tested against a real `PlanDelete` body: if the single-delete
+copy ever changes shape, the test fails instead of the prompt quietly losing its
+notes.
+
+Two CI debts the merge to `main` exposed were also paid: the Windows test project now
+compiles the MIDI-learn test it had been missing, and the Formatting job pins
+clang-format 18, the version the tree is formatted with, instead of whatever apt ships
+this month. The remaining red there (`NAMCore` regression tests failing to configure
+inside the upstream submodule) is upstream's, not the port's.
 
 ## What is on this page, and who made it
 
