@@ -43,10 +43,10 @@ jobs:
       - name: Test appcast note extraction
         run: .github/scripts/test-appcast-notes.sh
 
-      - name: Install clang-format
+      - name: Install clang-format 18 (the version the tree is formatted with)
         run: |
-          sudo apt-get update
-          sudo apt-get install -y clang-format
+          pip3 install clang-format==18.1.8
+          echo "$(python3 -m site --user-base)/bin" >> "$GITHUB_PATH"
         shell: bash
 
       - name: Check clang-format output

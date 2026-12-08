@@ -199,6 +199,7 @@
     <ClCompile Include="..\tests\test_volum_vst3_midi_params.cpp" />
     <ClCompile Include="..\tests\test_volum_midi_handoff.cpp" />
     <ClCompile Include="..\tests\test_volum_midi_footswitch.cpp" />
+    <ClCompile Include="..\tests\test_volum_midi_learn.cpp" />
     <ClCompile Include="..\tests\test_volum_meter_sender.cpp" />
     <ClCompile Include="..\tests\test_volum_meter_dirty.cpp" />
     <ClCompile Include="..\tests\test_volum_loader_prefetch.cpp" />
