@@ -378,6 +378,20 @@ inline bool MoveIR(int from, int to)
   return Store().Save();
 }
 
+// The same reorder, addressed by the item's stable id instead of its current
+// row. The library is process-global, so a row index gathered before another
+// editor instance deleted an earlier row would move the wrong item - the same
+// stale-row hazard the delete confirm and the multi-select remember ids for.
+// The id is resolved at call time; a delta that would leave the list (or an
+// unknown id) returns false and moves nothing.
+inline bool MoveIRById(const std::string& id, int delta)
+{
+  const int from = IRIndexById(id);
+  if (from < 0)
+    return false;
+  return MoveIR(from, from + delta);
+}
+
 // Per-IR shaping (VoLum 1.2.1): trim + low/high cut that follow the IR in the
 // library (applied on whichever lane loads it).
 struct IRShaping

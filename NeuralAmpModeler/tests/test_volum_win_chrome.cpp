@@ -217,7 +217,9 @@ TEST_CASE("Win chrome: Settings opens Preferences and the About card links the m
 {
   const std::string controls = ReadRepoText("NeuralAmpModeler/NeuralAmpModelerControls.h");
   const std::string signal = Between(controls, "void _BuildSignalTab(const IRECT& body)", "void _BuildMidiTab(");
-  const std::string app = Between(signal, "// The Windows standalone has no menu bar", "#else");
+  // The standalone block is a runtime `if (standaloneAudioRow) ... else ...`, not
+  // a preprocessor branch, so the block ends where the MIDI tab's banner begins.
+  const std::string app = Between(signal, "// The Windows standalone has no menu bar", "// ---- MIDI");
   CHECK(app.find("\"Audio & MIDI devices...\"") != std::string::npos);
   CHECK(app.find("plugin->_VolumOpenAudioPreferences();") != std::string::npos);
   CHECK(controls.find("File > Preferences") == std::string::npos);

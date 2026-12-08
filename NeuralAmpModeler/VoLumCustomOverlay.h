@@ -853,18 +853,23 @@ private:
   {
     if (mManageKind != ManageKind::IR || mSelectMode)
       return;
-    const int to = idx + delta;
-    if (idx < 0 || to < 0 || idx >= (int)mItems.size() || to >= (int)mItems.size())
+    if (idx < 0 || idx >= (int)mItems.size())
       return;
     const std::string id = RowIdAt(idx);
-    // MoveIR reorders the registry in memory first and saves second, so a failed
-    // save still leaves the rows moved: reload either way, and say when the
-    // write failed instead of quietly showing an order that will not survive a
+    if (id.empty())
+      return; // a pre-id library entry has no stable identity to move by
+    // MoveIRById re-resolves the id's row at call time - the row indices this
+    // panel cached can go stale while another editor instance edits the shared
+    // library, the same hazard the delete confirm remembers ids for. It
+    // reorders the registry in memory first and saves second, so a failed save
+    // still leaves the rows moved: reload either way, and say when the write
+    // failed instead of quietly showing an order that will not survive a
     // restart - the exact silence ReportLibraryWriteFailure exists for.
-    volum::custom::MoveIR(idx, to);
+    volum::custom::MoveIRById(id, delta);
     ReportLibraryWriteFailure();
     ReloadList();
     mSel = RowIndexById(id); // -1 when the id cannot be re-resolved
+    EnsureManageRowVisible(mSel);
     NotifyChanged();
     SetDirty(false);
   }
@@ -1848,6 +1853,7 @@ private:
 
     // Scrollable list filling the rest of the panel; per-row inline icons.
     const IRECT listArea(body.L, addBtn.B + 10.f, body.R, body.B - 26.f);
+    mManageListArea = listArea; // EnsureManageRowVisible runs between draws
     DrawInsetWell(g, listArea, 2.f);
     g.DrawRect(IColor(89, 200, 162, 78), listArea);
 
@@ -2024,6 +2030,27 @@ private:
   {
     const float maxScroll = std::max(0.f, contentH - viewH);
     mManageScroll = std::clamp(mManageScroll, 0.f, maxScroll);
+  }
+
+  // Keep row `idx` of the Manage list on screen. Moving a row at the edge of a
+  // scrolled list must not fling the row the user just moved out of view: the
+  // selection dot alone is not findable when it is off-screen. No-op before the
+  // first draw (the list area is only known there) and for a lost row.
+  void EnsureManageRowVisible(int idx)
+  {
+    if (idx < 0 || mManageListArea.W() <= 0.f || mManageListArea.H() <= 0.f)
+      return;
+    const float rowH = 32.f; // same row metrics as DrawManage
+    const float contentH = (float)mItems.size() * rowH + 8.f;
+    const float viewH = mManageListArea.H();
+    const float rowTop = 4.f + idx * rowH; // content-space, includes the well's top pad
+    const float rowHDrawn = rowH - 4.f;
+    float scroll = mManageScroll;
+    if (rowTop - scroll < 0.f)
+      scroll = rowTop; // flush with the well's top
+    else if (rowTop + rowHDrawn - scroll > viewH)
+      scroll = rowTop + rowHDrawn - viewH;
+    mManageScroll = std::clamp(scroll, 0.f, std::max(0.f, contentH - viewH));
   }
 
   /* ---------------- Builder screen ---------------- */
@@ -2421,6 +2448,7 @@ private:
   int mPedalSlot = -1; // originating PRE NAM slot for ManageKind::Pedals
   int mBuilderEditIdx = -1; // custom-amp index being edited (-1 = new draft)
   float mManageScroll = 0.f; // Manage list scroll offset (px)
+  IRECT mManageListArea; // last drawn Manage list rect, for EnsureManageRowVisible
   IRECT mManageTrack;
   volum::scroll::ScrollMetrics mManageScrollM;
   volum::scroll::Interaction mManageBar;

@@ -839,6 +839,48 @@ TEST_CASE("MoveIR reorders rows and keeps every id, name, file and shaping with 
   DeleteIR(x);
 }
 
+TEST_CASE("MoveIRById reorders by stable id, so a stale row index cannot move the wrong item")
+{
+  using namespace volum::custom;
+  // The library is shared across TEST_CASEs in this process; reason in deltas
+  // from whatever row it starts at, never in absolute indices.
+  const int base = (int)MockIRLibrary().size();
+  const int x = AddIR("ById X", "ir/ir_x__ByIdX.wav");
+  const int y = AddIR("ById Y", "ir/ir_x__ByIdY.wav");
+  const int z = AddIR("ById Z", "ir/ir_x__ByIdZ.wav");
+  REQUIRE(x == base);
+  REQUIRE(y == base + 1);
+  REQUIRE(z == base + 2);
+  const std::string idx_ = IRIdAt(x), idy = IRIdAt(y), idz = IRIdAt(z);
+
+  // Unknown id and deltas that would leave the list move nothing.
+  CHECK_FALSE(MoveIRById("ir_missing", -1));
+  CHECK_FALSE(MoveIRById(idz, +1)); // z is the last row, cannot go down
+  CHECK((int)MockIRLibrary().size() == base + 3);
+
+  // Move Y up by id: it swaps with X, however many rows sit below base.
+  CHECK(MoveIRById(idy, -1));
+  CHECK(IRIndexById(idy) == base);
+  CHECK(IRIndexById(idx_) == base + 1);
+  CHECK(IRNameAt(base) == "ById Y");
+
+  // Delete the row Y sat on, then move Z by id: a row index captured before
+  // the delete would now point at X or off the end; the id still means Z.
+  DeleteIR(IRIndexById(idy));
+  CHECK_FALSE(MoveIRById(idy, -1)); // the deleted id is simply gone
+  CHECK(MoveIRById(idz, -1));
+  CHECK(IRIndexById(idz) == base);
+  CHECK(IRIndexById(idx_) == base + 1);
+  CHECK(IRNameAt(base) == "ById Z");
+
+  // Cleanup by id too: the rows moved, so the AddIR return values no longer
+  // name the rows those items sit on - DeleteIR(x) would delete whatever is
+  // there now (this test exists because of exactly that).
+  DeleteIR(IRIndexById(idz));
+  DeleteIR(IRIndexById(idx_));
+  CHECK((int)MockIRLibrary().size() == base);
+}
+
 TEST_CASE("Imported pedals get stable, monotonic, non-reused PRE-capture indices")
 {
   using namespace volum::custom;

@@ -4,11 +4,12 @@
 # here - and on any listed case that starts passing - so this list can only
 # shrink, never silently grow.
 #
-# Kept here on purpose (v1.3.1-linux.19 tree):
-# - Win chrome: reads the Windows-only title-bar resources; nothing to assert
-#   on Linux (upstream CI runs this case on Windows/macOS, this port's Linux
-#   leg cannot). The rigs-root cases only pass when the suite runs from the
-#   repo root (their candidates are cwd-relative), which is where this script
-#   and CI both run them; if one starts failing again, add it back here with
-#   a note, never by loosening the script.
-Win chrome: Settings opens Preferences and the About card links the manual
+# Empty since v1.3.1-linux.23: the last entry ("Win chrome: Settings opens
+# Preferences and the About card links the manual") was allowlisted only
+# because its `Between` needle still expected a preprocessor `#else` in the
+# standalone block of NeuralAmpModelerControls.h; that block is a runtime
+# `if (standaloneAudioRow)` now, the needle was updated, and the case passes
+# on Linux like everywhere else. The rigs-root cases only pass when the suite
+# runs from the repo root (their candidates are cwd-relative), which is where
+# this script and CI both run them; if one starts failing again, add it back
+# here with a note, never by loosening the script.

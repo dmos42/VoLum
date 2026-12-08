@@ -6,8 +6,8 @@ name: Linux VST3
 # probe host (audio graph + editor window on Xvfb) - the closest thing to "a DAW loaded
 # it" that is possible without a desktop session.
 #
-# Deliberately not triggered by dev/main yet: the port is on its own branch until upstream
-# decides what to do with it (guitarlum/VoLum#17).
+# The port now lives on main too (the fork ships Linux only), so pushes to main
+# run the same gate as the port branch - main is the release branch.
 
 on:
   workflow_dispatch:
@@ -15,6 +15,7 @@ on:
     branches:
       - volum/linux-port
       - linux/**
+      - main
   pull_request:
     branches:
       - volum/linux-port

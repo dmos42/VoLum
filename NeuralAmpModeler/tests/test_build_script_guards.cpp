@@ -169,30 +169,10 @@ TEST_CASE("Every packager ships factory-presets.json beside the amp folders")
   CHECK(count(ReadRepoFile("NeuralAmpModeler/scripts/verify-packaging-mac.sh"), "factory-presets.json") >= 3);
 }
 
-TEST_CASE("macOS CI keeps the pluginval editor run off the macOS 26 GPU")
-{
-  // macos-latest is macOS 26. Its paravirtual GPU aborts pluginval while the
-  // editor is open, and that editor run is the Mac GUI coverage. The jobs stay
-  // on macos-15, and the script must not answer the crash by skipping the GUI.
-  const std::string workflow = ReadRepoFile(".github/workflows/ci.yml");
-  const auto job = workflow.find("name: macOS (tests + full distribution + plugin validation)");
-  REQUIRE(job != std::string::npos);
-  const auto next = workflow.find("\n  macos-installer-upgrade:", job);
-  REQUIRE(next != std::string::npos);
-  const auto body = workflow.substr(job, next - job);
-  CHECK(body.find("runs-on: macos-15") != std::string::npos);
-  CHECK(body.find("runs-on: macos-latest") == std::string::npos);
-  CHECK(body.find("validate-vst3-mac.sh") != std::string::npos);
-  CHECK(body.find("checkout-submodules.sh") != std::string::npos);
-
-  const std::string script = ReadRepoFile("NeuralAmpModeler/scripts/validate-vst3-mac.sh");
-  CHECK(script.find("--skip-gui-tests") == std::string::npos);
-  CHECK(script.find("--validate-in-process") != std::string::npos);
-
-  const std::string retry = ReadRepoFile("NeuralAmpModeler/scripts/checkout-submodules.sh");
-  CHECK(retry.find("git submodule update --init --recursive") != std::string::npos);
-  CHECK(retry.find("for attempt in") != std::string::npos);
-}
+// (The macOS and Windows CI guards that used to live here went with the
+// platforms: this fork ships Linux only, ci.yml no longer carries the
+// macOS/Windows jobs those TEST_CASEs pinned, and the validate-vst3-mac.sh /
+// validate-vst3-win.ps1 scripts they partly guarded run nowhere now.)
 
 TEST_CASE("Metal NanoVG flush never hands the paravirtual GPU an empty command buffer")
 {
@@ -237,29 +217,6 @@ TEST_CASE("Metal NanoVG flush never hands the paravirtual GPU an empty command b
   const auto cancel = mtl.find("- (void)renderCancel {");
   REQUIRE(cancel != std::string::npos);
   CHECK(mtl.substr(cancel, 200).find("_clearBufferOnFlush = NO;") != std::string::npos);
-}
-
-TEST_CASE("Windows pluginval waits for the verdict instead of trusting the step exit")
-{
-  // pluginval.exe is a GUI-subsystem binary: run with & PowerShell does not
-  // wait, and CI reported success with the log cut off at the Editor test.
-  const std::string script = ReadRepoFile("NeuralAmpModeler/scripts/validate-vst3-win.ps1");
-  CHECK(script.find("& $pluginval.FullName") == std::string::npos);
-  CHECK(script.find("Start-Process -FilePath $pluginval.FullName") != std::string::npos);
-  CHECK(script.find("-Wait -PassThru") != std::string::npos);
-  CHECK(script.find("Completed tests in pluginval / Editor Automation") != std::string::npos);
-  CHECK(script.find("^SUCCESS") != std::string::npos);
-  CHECK(script.find("--validate-in-process") != std::string::npos);
-  CHECK(script.find("--skip-gui-tests") == std::string::npos);
-
-  // The runner has no OpenGL 2 driver; the GL2 editor needs Mesa first.
-  const std::string workflow = ReadRepoFile(".github/workflows/ci.yml");
-  const auto job = workflow.find("name: Windows (tests + installer + portable zip + plugin validation)");
-  REQUIRE(job != std::string::npos);
-  const auto mesa = workflow.find("ssciwr/setup-mesa-dist-win", job);
-  const auto validate = workflow.find("validate-vst3-win.ps1", job);
-  REQUIRE(validate != std::string::npos);
-  CHECK(mesa < validate);
 }
 
 TEST_CASE("release workflow builds the Mac assets on the editor-test runner")
