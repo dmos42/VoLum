@@ -636,6 +636,10 @@ private:
 
   // ---- IR multi-select (see DrawManage) ----
 
+  // A row is selectable when it has a stable id; a library written before ids
+  // existed has nothing to remember, so its checkbox draws dimmed and inert.
+  bool RowSelectable(int idx) const { return !RowIdAt(idx).empty(); }
+
   bool RowSelected(int idx) const
   {
     const std::string id = RowIdAt(idx);
@@ -785,38 +789,29 @@ private:
       return;
     }
 
-    // The plan callback composes "Delete IR "name"?" + [in-use note] + " This
-    // cannot be undone."; the in-use note is what the batch body keeps, reworded
-    // from "It is convolving..." to name the IR, since "it" would read ambiguous
-    // with several rows in one prompt.
+    // The plan callback composes the single-delete body; the batch keeps its
+    // in-use note (reworded to name the IR - see InUseNoteFromPlanBody) under one
+    // shared question. Both halves live in VoLumRigRepair.h and are unit-tested.
     std::string inUse;
     for (size_t i = 0; i < ids.size(); ++i)
     {
       if (!mPlanRigRepair)
         break;
-      const std::string body = mPlanRigRepair(RigKind(), ids[i], names[i]);
-      const std::string head = "Delete IR \"" + names[i] + "\"?";
-      const std::string tail = " This cannot be undone.";
-      if (body.size() <= head.size() + tail.size() || body.compare(0, head.size(), head) != 0
-          || body.compare(body.size() - tail.size(), tail.size(), tail) != 0)
-        continue; // unexpected shape: leave the note out rather than paste it wrong
-      std::string note = body.substr(head.size(), body.size() - head.size() - tail.size());
-      const std::string pronoun = " It is ";
-      const size_t at = note.find(pronoun);
-      if (at != std::string::npos)
-        note.replace(at, pronoun.size(), " \"" + names[i] + "\" is ");
-      inUse += note;
+      inUse += volum::rig::InUseNoteFromPlanBody(mPlanRigRepair(RigKind(), ids[i], names[i]), RigKind(), names[i]);
     }
-
-    char head[96];
-    std::snprintf(head, sizeof(head), "Delete %d custom IRs? This cannot be undone.", (int)ids.size());
-    const std::string body = std::string(head) + inUse;
+    const std::string body = volum::rig::BatchDeleteBody(RigKind(), (int)ids.size(), inUse);
 
     auto doBatchDelete = [this, ids, names]() {
+      // Re-resolve and keep names parallel to the ids that survived: a row
+      // deleted in another editor while the prompt sat open drops out here.
       std::vector<std::string> live;
-      for (const auto& id : ids)
-        if (volum::custom::IRIndexById(id) >= 0)
-          live.push_back(id);
+      std::vector<std::string> liveNames;
+      for (size_t i = 0; i < ids.size(); ++i)
+        if (volum::custom::IRIndexById(ids[i]) >= 0)
+        {
+          live.push_back(ids[i]);
+          liveNames.push_back(i < names.size() ? names[i] : "");
+        }
       if (live.empty())
       {
         mError = "The selected IRs are no longer in your library.";
@@ -834,7 +829,7 @@ private:
       for (size_t i = 0; i < live.size(); ++i)
       {
         if (mPlanRigRepair)
-          (void)mPlanRigRepair(RigKind(), live[i], i < names.size() ? names[i] : "");
+          (void)mPlanRigRepair(RigKind(), live[i], i < liveNames.size() ? liveNames[i] : "");
         if (mApplyRigRepair)
           mApplyRigRepair();
       }
@@ -862,12 +857,15 @@ private:
     if (idx < 0 || to < 0 || idx >= (int)mItems.size() || to >= (int)mItems.size())
       return;
     const std::string id = RowIdAt(idx);
-    if (volum::custom::MoveIR(idx, to))
-    {
-      ReloadList();
-      mSel = RowIndexById(id);
-      NotifyChanged();
-    }
+    // MoveIR reorders the registry in memory first and saves second, so a failed
+    // save still leaves the rows moved: reload either way, and say when the
+    // write failed instead of quietly showing an order that will not survive a
+    // restart - the exact silence ReportLibraryWriteFailure exists for.
+    volum::custom::MoveIR(idx, to);
+    ReportLibraryWriteFailure();
+    ReloadList();
+    mSel = RowIndexById(id); // -1 when the id cannot be re-resolved
+    NotifyChanged();
     SetDirty(false);
   }
 
@@ -1295,6 +1293,8 @@ private:
         // against everywhere else.
         mSelectMode = !mSelectMode;
         mSelectIds.clear();
+        if (mSelectMode)
+          mSel = -1; // one selection vocabulary at a time: checkboxes, not the gold dot
         SetDirty(false);
         break;
       case kSelectAll:
@@ -1798,10 +1798,10 @@ private:
     const bool checking = irSelect && mSelectMode;
     const std::string deleteTip = std::string("Delete ") + ItemNoun();
     const std::string renameTip = std::string("Rename ") + ItemNoun();
-    const char* rowTip = checking ? "Click to check or uncheck this IR"
-                                  : presets ? "Double-click to recall this preset"
-                                            : (mManageKind == ManageKind::IR ? "Double-click to use on the focused cab"
-                                                                             : "Double-click to load this pedal");
+    const char* rowTip = checking  ? "Click to check or uncheck this IR"
+                         : presets ? "Double-click to recall this preset"
+                                   : (mManageKind == ManageKind::IR ? "Double-click to use on the focused cab"
+                                                                    : "Double-click to load this pedal");
 
     char sub[160];
     if (presets)
@@ -1817,12 +1817,11 @@ private:
     // button for a Select all / None / Delete (N) bar. One confirmation covers the
     // whole selection; delete-while-playing repair is planned per deleted IR.
     const float selBtnW = irSelect ? 78.f : 0.f;
-    const char* addLabel = presets ? "+  Save current as new"
-                                   : (irSelect ? "+  Import IR (.wav)" : "+  Import pedal (.nam)");
+    const char* addLabel =
+      presets ? "+  Save current as new" : (irSelect ? "+  Import IR (.wav)" : "+  Import pedal (.nam)");
     const IRECT addBtn(body.L, body.T + 20.f, body.R - (irSelect ? selBtnW + 8.f : 0.f), body.T + 48.f);
-    const char* addTip =
-      presets ? "Save the current settings as a new preset"
-              : (irSelect ? "Import a .wav impulse response" : "Import a .nam pedal capture");
+    const char* addTip = presets ? "Save the current settings as a new preset"
+                                 : (irSelect ? "Import a .wav impulse response" : "Import a .nam pedal capture");
     if (!checking)
       DrawButton(g, addBtn, addLabel, kAdd, true, false, false, addTip);
     if (irSelect)
@@ -1890,9 +1889,10 @@ private:
         // Selection mode: a checkbox replaces the icon strip; the row body toggles.
         if (checking)
         {
-          const bool checked = RowSelected(i);
+          const bool selectable = RowSelectable(i);
+          const bool checked = selectable && RowSelected(i);
           const IRECT cb(row.L + 4.f, row.T + 4.f, row.L + 20.f, row.B - 4.f);
-          g.DrawRect(checked ? VoLumColors::AMBER : VoLumColors::FRAME, cb, nullptr, 1.3f);
+          g.DrawRect(checked ? VoLumColors::AMBER : VoLumColors::FRAME, cb, nullptr, selectable ? 1.3f : 1.f);
           if (checked)
           {
             g.FillRect(IColor(70, 232, 168, 92), cb.GetPadded(-2.f));

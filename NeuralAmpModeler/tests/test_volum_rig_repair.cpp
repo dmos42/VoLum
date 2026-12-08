@@ -324,6 +324,32 @@ TEST_CASE("An IR on a switched-off SUPPORT lane is not treated as sounding")
   CHECK_FALSE(plan.TouchesSoundingRig());
 }
 
+TEST_CASE("The batch-delete copy lifts the in-use note from a plan body and names the item")
+{
+  // What a single-delete prompt shows when the IR is convolving MAIN: the note
+  // the batch copy must carry over, reworded from "it" to the IR's own name.
+  const auto plan = PlanDelete(FullRig(), Ir("ir_mesa", "Mesa OS"), Labels("JMP-1 2203"));
+  const std::string note = InUseNoteFromPlanBody(plan.confirmBody, LibraryKind::IR, "Mesa OS");
+  CHECK(note == " \"Mesa OS\" is convolving MAIN right now. MAIN will fall back to the current amp's baked cab.");
+
+  // An unused IR has no note to lift.
+  const auto unused = PlanDelete(SoundingRig{}, Ir("ir_mesa", "Mesa OS"));
+  CHECK(InUseNoteFromPlanBody(unused.confirmBody, LibraryKind::IR, "Mesa OS").empty());
+
+  // A body about a different item, or one of an unexpected shape, is left out
+  // rather than pasted into the batch prompt.
+  CHECK(InUseNoteFromPlanBody(plan.confirmBody, LibraryKind::IR, "Other").empty());
+  CHECK(InUseNoteFromPlanBody("Delete IR \"X\"? Half a note", LibraryKind::IR, "X").empty());
+  CHECK(InUseNoteFromPlanBody("", LibraryKind::IR, "X").empty());
+
+  // And the shared question under which the notes sit.
+  CHECK(BatchDeleteBody(LibraryKind::IR, 2, note) ==
+        "Delete 2 custom IRs? This cannot be undone. \"Mesa OS\" is convolving MAIN right now. MAIN will fall "
+        "back to the current amp's baked cab.");
+  CHECK(BatchDeleteBody(LibraryKind::IR, 1, "") == "Delete 1 custom IRs? This cannot be undone.");
+  CHECK(BatchDeleteBody(LibraryKind::Preset, 3, "") == "Delete 3 presets? This cannot be undone.");
+}
+
 TEST_CASE("Deleting the selected preset forgets the name and changes nothing else")
 {
   const SoundingRig before = FullRig();

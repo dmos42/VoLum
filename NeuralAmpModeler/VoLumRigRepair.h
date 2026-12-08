@@ -378,4 +378,46 @@ inline bool SiblingDeletedAmpNeedsRepair(bool gone)
   return SiblingMustRepairOnNextNeed(!gone);
 }
 
+// ---- Batch-delete confirm copy ----
+//
+// A multi-select delete shows ONE confirmation for N rows. A single-delete
+// body composes as "Delete <noun> "name"?" + [in-use note] + " This cannot be
+// undone."; the batch keeps the in-use notes (they name what happens to the
+// sounding lanes) under one shared question, reworded so each note names its
+// own IR - "it" would be ambiguous with several rows in one prompt. Pure
+// functions, so the parsing survives copy edits being tested, not assumed.
+
+// The in-use note carried by a single-delete plan body, with " It is " reworded
+// to name the item. "" when the body has no note, or a shape this function does
+// not recognise - callers skip unknown shapes rather than paste them wrong.
+inline std::string InUseNoteFromPlanBody(const std::string& planBody, LibraryKind kind, const std::string& displayName)
+{
+  const std::string head = "Delete " + std::string(detail::KindNoun(kind)) + " " + detail::Quoted(displayName) + "?";
+  const std::string tail = " This cannot be undone.";
+  if (planBody.size() <= head.size() + tail.size() || planBody.compare(0, head.size(), head) != 0
+      || planBody.compare(planBody.size() - tail.size(), tail.size(), tail) != 0)
+    return {};
+  std::string note = planBody.substr(head.size(), planBody.size() - head.size() - tail.size());
+  const std::string pronoun = " It is ";
+  const size_t at = note.find(pronoun);
+  if (at != std::string::npos)
+    note.replace(at, pronoun.size(), " " + detail::Quoted(displayName) + " is ");
+  return note;
+}
+
+// The shared question under which the notes sit. Plural nouns match the
+// per-kind nouns a user sees in the lists ("custom IRs", "presets", ...).
+inline std::string BatchDeleteBody(LibraryKind kind, int count, const std::string& inUseNotes)
+{
+  const char* plural = "items";
+  switch (kind)
+  {
+    case LibraryKind::CustomAmp: plural = "custom amps"; break;
+    case LibraryKind::IR: plural = "custom IRs"; break;
+    case LibraryKind::Pedal: plural = "custom pedals"; break;
+    case LibraryKind::Preset: plural = "presets"; break;
+  }
+  return "Delete " + std::to_string(count) + " " + plural + "? This cannot be undone." + inUseNotes;
+}
+
 } // namespace volum::rig
