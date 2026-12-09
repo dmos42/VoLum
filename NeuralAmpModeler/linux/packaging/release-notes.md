@@ -17,14 +17,14 @@ the **movable, variable-Q mid** with MID FREQ and MID Q knobs on both lanes
 any continuous knob ([guitarlum/VoLum#15](https://github.com/guitarlum/VoLum/issues/15)),
 the amp panel's IN and OUT meters back at the knob row's ends, and the IR library's
 Select mode and reorder arrows. Every audio path in this build is bit for bit the one
-that release rendered. What changed is the harness, and one honesty fix the review
-chase surfaced: the fork now says out loud that it ships Linux only - the Windows
-and macOS CI jobs are gone, the Linux workflows gate `main` itself, and the doctest
-suite runs 1486 cases with zero tolerated failures (the allowlist is empty for the
-first time). The IR reorder is addressed by stable id, and a moved row stays on
-screen. Details under "The fork gates on Linux CI now" below.
+that release rendered. The fork ships Linux only - the Linux workflows gate `main`
+itself and the doctest suite runs with zero tolerated failures (details under "The fork
+gates on Linux CI now" and "The test suite gates the branch now"). On top of v24 this
+build carries one crash fix the sanitizer probe caught - the amp-name display helper
+used to hand out a pointer into a freed snapshot (audio untouched, the golden DSP
+hashes are v24's) - and quieter CI plumbing.
 
-This build adds what a full pass over both repositories (this one and the iPlug 2 fork)
+v24 added what a full pass over both repositories (this one and the iPlug 2 fork)
 turned up, none of it audible on a single editor but all of it real with two open or a
 host that pokes at the library: the **content library is now thread-safe** - the registry
 that backs custom amps, IRs, pedals and presets is process-global while each editor runs
@@ -142,6 +142,20 @@ ends again**. They flanked the row when it ended at OUTPUT's sixth column; the m
 mid inserted MID Hz and MID Q, and the OUT meter with its caption ended up parked on
 top of the TREBLE knob while the IN strip slid against the amp-list sidebar. The row is
 anchored at its real edges now.
+
+One crash the sanitizer probe caught rides along: the **amp-name helper no longer hands
+out a freed buffer**. The thread-safety pass made the custom-library projections return
+by-value snapshots; `_VolumMainAmpDisplayName` kept returning a `const char*` pointing
+into one of those snapshots, which dies the moment the helper returns - and the ASan leg
+of the rig-import probe walked straight into it (builder Save -> apply the saved
+settings -> a mode refresh -> the triptych spine copying the name in `SetState`). The
+helper returns a `std::string` now and the pointer-taking callers read it before the
+temporary can die. Audio is untouched: the golden DSP hashes are v24's.
+
+The CI plumbing got quieter too: the packaging job's 200 MB apt install retries with a
+fresh index when Ubuntu's security mirror rotates a package mid-fetch (it 404'd the job
+twice in a row), and a failing probe prints its whole sanitizer report instead of a
+15-line tail that could cut the error and its stack away.
 
 ## The fork gates on Linux CI now
 
