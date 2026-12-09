@@ -123,7 +123,10 @@ run_probe()
   local code=$?
   if [ $code -ne 0 ]; then
     echo "ECHEC : le probe est sorti avec le code $code"
-    printf '%s\n' "$out" | grep -vE '^\s+\[[0-9]+\] id=' | tail -15
+    # Keep the sanitizer report whole: a tail small enough to fit the CI log
+    # can cut the ERROR line and its stack away, which turns a one-read fix
+    # into a second full CI round-trip. The id= lines are UI noise only.
+    printf '%s\n' "$out" | grep -vE '^\s+\[[0-9]+\] id=' | tail -80
     fail=1
     return 1
   fi
