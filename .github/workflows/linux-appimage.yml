@@ -108,11 +108,23 @@ jobs:
         # Wayland session the editor then runs through XWayland with no close hook - the
         # exact regression the packaged-image checks below now refuse to ship.
         run: |
-          apt-get update
-          apt-get install -y --no-install-recommends \
-            build-essential cmake pkg-config ninja-build gcc-12 g++-12 xvfb libx11-dev libgl1-mesa-dev libglu1-mesa-dev libatomic1 libasound2-dev \
+          # Ubuntu's security mirror rotates point releases while a 200 MB fetch is
+          # still running, which 404s one .deb and fails the whole install. Refresh
+          # the index and retry: the second pass sees the new filenames.
+          pkg_list="build-essential cmake pkg-config ninja-build gcc-12 g++-12 xvfb libx11-dev libgl1-mesa-dev libglu1-mesa-dev libatomic1 libasound2-dev \
             libwayland-dev wayland-protocols libegl1-mesa-dev libxkbcommon-dev \
-            libglib2.0-dev lv2-dev squashfs-tools zsync appstream desktop-file-utils zip binutils curl gnupg file rpm cpio
+            libglib2.0-dev lv2-dev squashfs-tools zsync appstream desktop-file-utils zip binutils curl gnupg file rpm cpio"
+          for attempt in 1 2 3; do
+            if apt-get update && apt-get install -y --no-install-recommends $pkg_list; then
+              break
+            fi
+            if [ "$attempt" = 3 ]; then
+              echo "apt could not fetch its archives after 3 attempts"
+              exit 1
+            fi
+            echo "apt fetch flaked (attempt $attempt) - refreshing the index and retrying"
+            sleep 20
+          done
           mkdir -p -m 755 /etc/apt/keyrings
           curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
             -o /etc/apt/keyrings/githubcli-archive-keyring.gpg
@@ -444,8 +456,19 @@ jobs:
         # needs libstdc++ 12, exactly like the packaging job. libatomic1 is what
         # the suite links on Linux (NeuralAmpModeler/tests/CMakeLists.txt).
         run: |
-          apt-get update
-          apt-get install -y --no-install-recommends build-essential cmake ninja-build gcc-12 g++-12 libatomic1
+          # Same mirror-rotation retry as the packaging job: a flaked .deb fetch
+          # must not read as a test failure.
+          for attempt in 1 2 3; do
+            if apt-get update && apt-get install -y --no-install-recommends build-essential cmake ninja-build gcc-12 g++-12 libatomic1; then
+              break
+            fi
+            if [ "$attempt" = 3 ]; then
+              echo "apt could not fetch its archives after 3 attempts"
+              exit 1
+            fi
+            echo "apt fetch flaked (attempt $attempt) - refreshing the index and retrying"
+            sleep 20
+          done
         shell: bash
 
       - name: Configure

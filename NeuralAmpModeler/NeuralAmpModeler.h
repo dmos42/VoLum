@@ -479,8 +479,10 @@ public:
   volum::VoLumAmpSettings& _VolumActiveScene();
   // Display name of the MAIN amp lane: the focused custom amp when one is active,
   // otherwise the factory catalog name. Single source for every place that labels
-  // the AMP box (hero, sub-row, triptych spine, preset manage subtitle).
-  const char* _VolumMainAmpDisplayName() const;
+  // the AMP box (hero, sub-row, triptych spine, preset manage subtitle). Returns a
+  // std::string on purpose: the custom branch reads the by-value MockCustomAmps()
+  // snapshot, so a const char* out of it would dangle the moment this returns.
+  std::string _VolumMainAmpDisplayName() const;
   // True when the dual-amp SUPPORT lane currently owns the shared cab/IR controls.
   bool _VolumSupportFocused() { return GetParam(kDualAmpActive)->Bool() && mVolumDualAmpFocusedSupport; }
   // True when the SUPPORT lane actually has an amp: a factory amp or a custom

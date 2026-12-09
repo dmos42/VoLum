@@ -593,13 +593,17 @@ volum::VoLumAmpSettings& NeuralAmpModeler::_VolumActiveScene()
   return mVolumAmpSettings[mVolumAmpIdx];
 }
 
-const char* NeuralAmpModeler::_VolumMainAmpDisplayName() const
+// Returns a std::string, not a const char*: MockCustomAmps() hands back a
+// by-value snapshot, so c_str() of one of its elements dies with the snapshot at
+// the return. Callers used to read that freed buffer - the ASan rig-import probe
+// caught the triptych spine copying it in SetState.
+std::string NeuralAmpModeler::_VolumMainAmpDisplayName() const
 {
   if (mVolumCustomMainIdx >= 0)
   {
-    const auto& customAmps = volum::custom::MockCustomAmps();
+    const auto customAmps = volum::custom::MockCustomAmps();
     if (mVolumCustomMainIdx < static_cast<int>(customAmps.size()))
-      return customAmps[(size_t)mVolumCustomMainIdx].c_str();
+      return customAmps[(size_t)mVolumCustomMainIdx];
   }
   return volum::kAmps[mVolumAmpIdx].displayName;
 }

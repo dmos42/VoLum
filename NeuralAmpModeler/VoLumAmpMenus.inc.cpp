@@ -326,7 +326,7 @@ void NeuralAmpModeler::_VolumSyncUiFromState()
       list->SetSelected(mVolumAmpIdx);
   }
 
-  const char* ampName = _VolumMainAmpDisplayName();
+  const std::string ampName = _VolumMainAmpDisplayName();
   if (auto* heroCtrl = pGfx->GetControlWithTag(kCtrlTagVoLumHeroImage))
   {
     auto* hero = heroCtrl->As<VoLumHeroImageControl>();
@@ -338,11 +338,11 @@ void NeuralAmpModeler::_VolumSyncUiFromState()
       hero->SetCustomArt(false, 0);
       hero->SetPlaceholder(ph, mVolumAmpIdx);
     }
-    hero->SetName(ampName);
+    hero->SetName(ampName.c_str());
   }
   if (auto* nameCtrl = pGfx->GetControlWithTag(kCtrlTagVoLumSubRowText))
     if (mVolumExpandedSection == EVoLumSection::AMP)
-      nameCtrl->As<VoLumSubRowTextControl>()->SetName(ampName, mVolumCustomMainIdx >= 0);
+      nameCtrl->As<VoLumSubRowTextControl>()->SetName(ampName.c_str(), mVolumCustomMainIdx >= 0);
 
   // Cab row + channel stepper for the focused lane.
   _VolumApplyFocusedLaneCabs();

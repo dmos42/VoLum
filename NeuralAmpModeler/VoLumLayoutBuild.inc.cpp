@@ -1199,7 +1199,8 @@ void NeuralAmpModeler::_BuildVoLumLayout(IGraphics* pGraphics)
         {
           if (auto* ov = pGfx->GetControlWithTag(kCtrlTagVoLumCustomOverlay))
             ov->As<VoLumCustomOverlayControl>()->ShowManage(VoLumCustomOverlayControl::ManageKind::Presets,
-                                                            pPlugin->mVolumAmpIdx, pPlugin->_VolumMainAmpDisplayName());
+                                                            pPlugin->mVolumAmpIdx,
+                                                            pPlugin->_VolumMainAmpDisplayName().c_str());
           return;
         }
         if (code == VoLumListMenuControl::kDefault)

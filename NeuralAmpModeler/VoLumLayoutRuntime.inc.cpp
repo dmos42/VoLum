@@ -280,7 +280,7 @@ void NeuralAmpModeler::_UpdateVoLumLayout(iplug::igraphics::IGraphics* pGfx)
       const bool preActive = GetParam(kPrePitchActive)->Bool() || GetParam(kPreCompActive)->Bool()
                              || GetParam(kPreNam1Active)->Bool() || GetParam(kPreNam2Active)->Bool();
       trip->SetState(preActive, GetParam(kDelayActive)->Value() || GetParam(kReverbActive)->Value(), mVolumAmpIdx,
-                     _VolumMainAmpDisplayName(),
+                     _VolumMainAmpDisplayName().c_str(),
                      _VolumGetPreCaptureShortLabel(GetParam(kPreNam1Capture)->Int(), "NAM 1"),
                      _VolumGetPreCaptureShortLabel(GetParam(kPreNam2Capture)->Int(), "NAM 2"));
       trip->SetExpandedSection(mVolumExpandedSection);

@@ -2301,10 +2301,13 @@ TEST_CASE("Custom SUPPORT cab/channel + IR-direct gate + amp-name helper are wir
   RequireContains(source, "s.supportCustomSlot = mVolumCustomSupportSlot;");
 
   // B/C: a single helper names the MAIN amp (custom or factory) for the spine,
-  // sub-row, and preset-manage subtitle.
-  RequireContains(source, "const char* NeuralAmpModeler::_VolumMainAmpDisplayName() const");
-  RequireContains(source, "_VolumMainAmpDisplayName(),"); // triptych SetState
-  RequireContains(source, "pPlugin->_VolumMainAmpDisplayName());"); // manage-presets subtitle
+  // sub-row, and preset-manage subtitle. It returns std::string: the custom
+  // branch reads the by-value MockCustomAmps() snapshot, so a const char* out of
+  // it dangled the moment the helper returned (the triptych spine then copied a
+  // freed buffer in SetState - caught by the ASan rig-import probe).
+  RequireContains(source, "std::string NeuralAmpModeler::_VolumMainAmpDisplayName() const");
+  RequireContains(source, "_VolumMainAmpDisplayName().c_str(),"); // triptych SetState
+  RequireContains(source, "pPlugin->_VolumMainAmpDisplayName().c_str());"); // manage-presets subtitle
 
   // D: a custom IR needs a DIRECT capture; the row greys out and selection is
   // hard-blocked otherwise. Channel-first: the gate is now per-channel (the IR
