@@ -219,13 +219,5 @@ TEST_CASE("Metal NanoVG flush never hands the paravirtual GPU an empty command b
   CHECK(mtl.substr(cancel, 200).find("_clearBufferOnFlush = NO;") != std::string::npos);
 }
 
-TEST_CASE("release workflow builds the Mac assets on the editor-test runner")
-{
-  // The build steps are gated on matrix.os. Pinning the runner to macos-15
-  // without the same gate skips the Mac build and still reports success.
-  const std::string workflow = ReadRepoFile(".github/workflows/release-native.yml");
-  CHECK(workflow.find("matrix.os == 'macos-15'") != std::string::npos);
-  CHECK(workflow.find("matrix.os == 'macos-latest'") == std::string::npos);
-  CHECK(workflow.find("rebuild_assets") != std::string::npos);
-  CHECK(workflow.find("[{\"os\":\"macos-15\",\"build_dir\":\"build-mac\"}]") != std::string::npos);
-}
+// The Mac/Windows release-native workflow is gone from this fork; the appcast
+// the Linux packaging publishes is covered by the appcast-notes extractor test.

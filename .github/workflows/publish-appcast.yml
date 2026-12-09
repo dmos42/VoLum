@@ -38,13 +38,17 @@ jobs:
           version="${RELEASE_TAG#v}"
           notes="$(printf '%s\n' "$RELEASE_BODY" | .github/scripts/appcast-notes.sh)"
           asset_base="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}"
+          # The appcast version is the plugin's own (config.h), which the update
+          # check parses strictly as major.minor.patch - the tag's -linux.N build
+          # suffix would make every release unreadable to it. The asset name
+          # follows the same plain version (see linux-appimage.yml).
+          version="${version%%-*}"
           jq -n \
             --arg version "$version" \
             --arg published "${PUBLISHED_AT:0:10}" \
             --arg url "$RELEASE_URL" \
             --arg notes "$notes" \
-            --arg win "$asset_base/VoLum-v${version}-windows-setup.exe" \
-            --arg mac "$asset_base/VoLum-v${version}-macos-installer.dmg" \
+            --arg appimage "$asset_base/VoLum-linux-x86_64-$version.AppImage" \
             '{
               schema: 1,
               stable: {
@@ -52,7 +56,7 @@ jobs:
                 published: $published,
                 url: $url,
                 notes: $notes,
-                downloads: {win: $win, mac: $mac}
+                downloads: {linux: {appimage: $appimage}}
               },
               message: null
             }' > site/appcast.json
