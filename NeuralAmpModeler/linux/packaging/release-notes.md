@@ -9,7 +9,7 @@
 
 VoLum 1.3.1 for Linux, x86_64: the VST3 a DAW loads, the LV2 and CLAP the other hosts load,
 and a stand-alone that needs no DAW at all.
-The amp is the one [v1.3.1-linux.22](https://github.com/dmos42/VoLum/releases/tag/v1.3.1-linux.22)
+The amp is the one [v1.3.1-linux.23](https://github.com/dmos42/VoLum/releases/tag/v1.3.1-linux.23)
 shipped - the POST chorus pedal's **Phaser, Flanger and Rotary** voices
 ([guitarlum/VoLum#33](https://github.com/guitarlum/VoLum/issues/33)),
 the **movable, variable-Q mid** with MID FREQ and MID Q knobs on both lanes
@@ -17,9 +17,12 @@ the **movable, variable-Q mid** with MID FREQ and MID Q knobs on both lanes
 any continuous knob ([guitarlum/VoLum#15](https://github.com/guitarlum/VoLum/issues/15)),
 the amp panel's IN and OUT meters back at the knob row's ends, and the IR library's
 Select mode and reorder arrows. Every audio path in this build is bit for bit the one
-that release rendered: what changed is hardening - a code review of the new IR
-turned up four small defects, fixed under "The IR tools, reviewed" below, and the
-batch-delete copy moved into unit-tested code. The doctest suite is at 1487 cases.
+that release rendered. What changed is the harness, and one honesty fix the review
+chase surfaced: the fork now says out loud that it ships Linux only - the Windows
+and macOS CI jobs are gone, the Linux workflows gate `main` itself, and the doctest
+suite runs 1486 cases with zero tolerated failures (the allowlist is empty for the
+first time). The IR reorder is addressed by stable id, and a moved row stays on
+screen. Details under "The fork gates on Linux CI now" below.
 
 Same amp as [v1.3.1-linux.11](https://github.com/dmos42/VoLum/releases/tag/v1.3.1-linux.11) —
 same 249 bundled captures, and the Wayland window and real-time scheduling work this page
@@ -32,13 +35,16 @@ Until this release the doctest suite that grew with the port never ran on `volum
 in CI: `ci.yml` covers `dev`, `main` and `release/**` only, on Windows and macOS legs, so
 every Linux-only regression reached a tag unnoticed. The `Linux AppImage` workflow gains a
 `doctest` job that builds the suite in the same gcc-12 container that publishes these
-binaries and runs all 1487 cases through `NeuralAmpModeler/scripts/run-tests-linux.sh` (the
+binaries and runs all 1486 cases through `NeuralAmpModeler/scripts/run-tests-linux.sh` (the
 count has grown with the port - the IR library's batch delete, reorder and confirm copy
 are covered).
 The script tolerates exactly the cases listed in
-`NeuralAmpModeler/tests/ci-allowed-failures-linux.txt` - today only the Windows-chrome
-case, which needs a Windows resource a Linux runner does not have - and turns red both on
-a failure outside the list and on an allowlist entry that started passing.
+`NeuralAmpModeler/tests/ci-allowed-failures-linux.txt` - the list is empty today, every
+single case has to pass - and turns red both on any failure and on an allowlist entry
+that started passing. The one entry it used to carry is gone: the Windows-chrome case
+was failing on Linux only because its needle still expected a preprocessor `#else` in
+the amp panel's standalone block, which is a runtime `if` since the audio-settings
+panel landed; the needle is fixed and the case passes everywhere.
 
 Three things the suite could not say on Linux before, it says now:
 
@@ -69,6 +75,38 @@ ends again**. They flanked the row when it ended at OUTPUT's sixth column; the m
 mid inserted MID Hz and MID Q, and the OUT meter with its caption ended up parked on
 top of the TREBLE knob while the IN strip slid against the amp-list sidebar. The row is
 anchored at its real edges now.
+
+## The fork gates on Linux CI now
+
+This fork ships Linux, and its CI now says so instead of apologizing for it. `ci.yml` -
+the upstream workflow that only ever ran on `dev`, `main` and `release/**`, all Windows
+and macOS - is cut down to the two jobs that are platform-independent: **Formatting**
+(clang-format 18 over each change's diff) and **NAMCore** (the upstream DSP core's
+regression tests and render smokes). The Windows installer and portable-zip jobs, the
+macOS installer, e2e and coverage jobs are deleted with the platforms they built.
+
+In their place, the two Linux workflows - this `Linux AppImage` job and the `Linux VST3`
+job (build, headless probe, ASan/UBSan) - run on pushes to `main` as well as the port
+branch, so the release branch is gated by the same recipes that cut these binaries. The
+AppImage publish step stays tag-gated: a `main` push produces artifacts, never a release.
+
+Two pins keep the ubuntu runners honest, the same way clang-format is pinned to 18:
+
+- **CMake 3.31.6 for the NAMCore job.** CMake 4 removed the legacy positional-prefix
+  form of `source_group`, which the core's `tools/CMakeLists.txt` still uses - the
+  upstream submodule is pinned, so the job installs the last 3.x instead of waiting on
+  upstream.
+- **The formatting job was already pinned** to the clang-format 18.1.8 the tree is
+  formatted with.
+
+The suite itself is at 1486 cases, none tolerated: the stale Windows-chrome needle is
+fixed (see "The test suite gates the branch now" above), and the two TEST_CASEs that
+pinned the deleted Windows/macOS CI jobs went with them. Two IR refinements from the
+same review round: reordering goes through `MoveIRById`, which re-resolves the row at
+call time the way the delete confirm and the multi-select remember ids - a second
+editor instance editing the shared library between reloads can no longer move the
+wrong row - and a moved row is scrolled back into view instead of flying off the edge
+of the list.
 
 ## The IR library manages itself in bulk now
 
