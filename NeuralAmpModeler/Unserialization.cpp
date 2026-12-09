@@ -898,6 +898,7 @@ int NeuralAmpModeler::_UnserializeStateWithKnownVersion(const iplug::IByteChunk&
         }
         else
         {
+          const std::lock_guard<std::recursive_mutex> contentStoreLock(volum::content::ContentStoreMutex());
           const auto& banks = volum::content::GlobalContentStore().reg().presetBanks;
           auto it = banks.find(_VolumActiveOwnerKey());
           if (it != banks.end())

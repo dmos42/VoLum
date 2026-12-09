@@ -11,6 +11,9 @@
 std::string NeuralAmpModeler::_VolumExportPack(const volum::pack::ExportSelection& selection)
 {
   auto& store = volum::content::GlobalContentStore();
+  // One lock spans the whole export: a sibling editor must not mutate the
+  // registry between the plan and the pack it serializes.
+  const std::lock_guard<std::recursive_mutex> contentStoreLock(volum::content::ContentStoreMutex());
   store.EnsureLoaded();
   const auto plan = volum::pack::BuildExportPlan(store.reg(), selection);
   if (plan.Empty())
@@ -120,6 +123,7 @@ std::vector<std::string> NeuralAmpModeler::_VolumSoundingLibraryIds() const
     add(rig.supportActiveIrId);
   // A PRE slot holds a capture index, not an id; map it back so the preview can
   // talk about the pedal the user recognises.
+  const std::lock_guard<std::recursive_mutex> contentStoreLock(volum::content::ContentStoreMutex());
   const auto& reg = volum::content::GlobalContentStore().reg();
   for (int slot = 0; slot < 2; ++slot)
     for (const auto& p : reg.pedals)
@@ -165,6 +169,7 @@ void NeuralAmpModeler::_VolumReloadReplacedLibraryIds(const std::vector<std::str
   // A confirmed replace keeps every lane where it is and reloads the payload
   // behind the same id. Bouncing to the delete fallback first would be an audible
   // detour to a sound nobody asked for (see VoLumRigRepair.h).
+  const std::lock_guard<std::recursive_mutex> contentStoreLock(volum::content::ContentStoreMutex());
   const auto& reg = volum::content::GlobalContentStore().reg();
   for (const auto& id : ids)
   {
@@ -199,6 +204,9 @@ std::string NeuralAmpModeler::_VolumImportPack(const volum::pack::PackContents& 
                                                bool alsoSettings)
 {
   auto& store = volum::content::GlobalContentStore();
+  // One lock spans the whole import: a sibling editor must never observe a
+  // half-applied pack (ApplyPack's commit fence runs under it too).
+  const std::lock_guard<std::recursive_mutex> contentStoreLock(volum::content::ContentStoreMutex());
   store.EnsureLoaded();
 
 #if defined(APP_API)

@@ -1496,7 +1496,11 @@ public:
   {
   }
 
-  void SetBaseDir(std::filesystem::path baseDir) { mBase = std::move(baseDir); }
+  void SetBaseDir(std::filesystem::path baseDir)
+  {
+    std::lock_guard<std::recursive_mutex> guard(ContentStoreMutex());
+    mBase = std::move(baseDir);
+  }
   const std::filesystem::path& BaseDir() const { return mBase; }
 
   std::filesystem::path RegistryPath() const { return mBase / "volum-content.json"; }
@@ -1518,7 +1522,11 @@ public:
 
   // False only for an unconfigured store (unit tests), where imports have nowhere
   // to copy to and callers legitimately fall back to bare filenames.
-  bool HasBaseDir() const { return !mBase.empty(); }
+  bool HasBaseDir() const
+  {
+    std::lock_guard<std::recursive_mutex> guard(ContentStoreMutex());
+    return !mBase.empty();
+  }
 
   // Absolute path for a registry-relative stored file ("ir/ir_x.wav"). Empty when
   // relPath would resolve outside the content directory, which makes every caller
@@ -1553,7 +1561,11 @@ public:
     return Load();
   }
 
-  bool IsLoaded() const { return mLoaded; }
+  bool IsLoaded() const
+  {
+    std::lock_guard<std::recursive_mutex> guard(ContentStoreMutex());
+    return mLoaded;
+  }
 
   // True when this store holds catalog changes that are not on disk yet. Used by
   // the write-failure banner and by tests; a merge makes it false again.
@@ -1639,7 +1651,11 @@ public:
 
   // True when a library file exists on disk that we were unable to read, so what
   // is in memory is not what is on disk and must not be written over it.
-  bool RegistryUnreadable() const { return mRegistryUnreadable; }
+  bool RegistryUnreadable() const
+  {
+    std::lock_guard<std::recursive_mutex> guard(ContentStoreMutex());
+    return mRegistryUnreadable;
+  }
 
   // Set whenever a Save() did not reach the disk, cleared by the next one that
   // does. Most mutators are void and cannot report a failure of their own, so
@@ -1647,6 +1663,7 @@ public:
   // it clears it, because a banner should be shown once.
   bool TakeWriteFailure()
   {
+    std::lock_guard<std::recursive_mutex> guard(ContentStoreMutex());
     const bool failed = mLastWriteFailed;
     mLastWriteFailed = false;
     return failed;
@@ -2035,6 +2052,7 @@ public:
   // this session has not recovered a file.
   std::string TakeCorruptRecoveryNotice()
   {
+    std::lock_guard<std::recursive_mutex> guard(ContentStoreMutex());
     std::string notice = std::move(mCorruptRecoveryNotice);
     mCorruptRecoveryNotice.clear();
     return notice;

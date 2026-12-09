@@ -105,6 +105,7 @@ void NeuralAmpModeler::_VolumSyncPresetOwner()
       return;
     }
 
+  const std::lock_guard<std::recursive_mutex> contentStoreLock(volum::content::ContentStoreMutex());
   const auto& banks = volum::content::GlobalContentStore().reg().presetBanks;
   auto itBank = banks.find(key);
   if (itBank != banks.end())
@@ -152,6 +153,7 @@ void NeuralAmpModeler::_VolumRefreshPresetBar()
     }
     if (!selected)
     {
+      const std::lock_guard<std::recursive_mutex> contentStoreLock(volum::content::ContentStoreMutex());
       const auto& banks = volum::content::GlobalContentStore().reg().presetBanks;
       auto it = banks.find(_VolumActiveOwnerKey());
       bool found = false;
@@ -373,8 +375,11 @@ void NeuralAmpModeler::_VolumRefreshMidiSettingsChrome()
   // Rebuilt from the live registry every time, never cached: the map is machine
   // global, so another instance or the PLAY rail can have changed it since the
   // panel was last opened.
-  page->SetMidiSoundMap(mVolumFactoryPresets, volum::content::GlobalContentStore().reg(), mVolumLastRecalledPlaySlot,
-                        _VolumActiveOwnerKey(), mVolumActivePresetId);
+  [&] {
+    const std::lock_guard<std::recursive_mutex> contentStoreLock(volum::content::ContentStoreMutex());
+    page->SetMidiSoundMap(mVolumFactoryPresets, volum::content::GlobalContentStore().reg(), mVolumLastRecalledPlaySlot,
+                          _VolumActiveOwnerKey(), mVolumActivePresetId);
+  }();
 }
 
 void NeuralAmpModeler::_VolumRecallFactoryPreset(const volum::FactoryPreset& preset)
@@ -484,9 +489,14 @@ void NeuralAmpModeler::_VolumPromptSaveAs(std::function<void()> after, volum::Sa
                                  ? volum::custom::PresetIndexByIdForOwner(_VolumActiveOwnerKey(), currentId)
                                  : -1;
       const int liveSlot = mVolumLastRecalledPlaySlot;
-      const bool retarget = volum::SaveRetargetsLiveSlot(
-        origin, modeAtStart, volum::content::MidiSoundAtSlot(volum::content::GlobalContentStore().reg(), liveSlot),
-        editSource);
+      const bool retarget = [&] {
+        // MidiSoundAtSlot hands back a pointer into the registry, so the lock
+        // covers the whole call that consumes it, not only the lookup.
+        const std::lock_guard<std::recursive_mutex> contentStoreLock(volum::content::ContentStoreMutex());
+        return volum::SaveRetargetsLiveSlot(
+          origin, modeAtStart, volum::content::MidiSoundAtSlot(volum::content::GlobalContentStore().reg(), liveSlot),
+          editSource);
+      }();
       const int retargetSlot = retarget ? liveSlot : -1;
       bool ok = false;
       if (overwriteIdx >= 0)

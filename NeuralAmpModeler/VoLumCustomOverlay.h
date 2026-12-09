@@ -938,93 +938,98 @@ private:
     std::vector<std::pair<std::string, std::string>> invalidIrs; // name, reason
     bool pedalSlotsFull = false;
     int added = 0;
-    for (const auto& fn : files)
+    // One lock spans the whole batch: the registry grows as we add, and a
+    // sibling editor must never observe a half-imported library.
     {
-      if (!fn.GetLength())
-        continue;
-      const std::string wanted = volum::custom::MiddleEllipsize(BaseName(fn.Get()), volum::custom::kMaxCustomNameLen);
-      if (wanted.empty())
-        continue;
-      const std::string identical = IdenticalLibraryItemName(fn.Get());
-      if (!identical.empty())
+      const std::lock_guard<std::recursive_mutex> contentStoreLock(volum::content::ContentStoreMutex());
+      for (const auto& fn : files)
       {
-        duplicates.emplace_back(wanted, identical);
-        continue;
-      }
-      const std::string base =
-        volum::custom::UniqueImportName(BaseName(fn.Get()), volum::custom::kMaxCustomNameLen,
-                                        [this](const std::string& n) { return NameTaken(n, -1); });
-      if (base.empty())
-      {
-        failed.push_back(wanted);
-        continue;
-      }
-      // Parse IRs before copying them into the owned library. The same WAV loader
-      // used by the convolver catches renamed junk, empty/truncated files and
-      // unsupported WAV encodings at the import boundary.
-      if (mManageKind == ManageKind::IR)
-      {
-        std::string why;
-        if (!volum::IrFileValidForImport(fn.Get(), why))
+        if (!fn.GetLength())
+          continue;
+        const std::string wanted = volum::custom::MiddleEllipsize(BaseName(fn.Get()), volum::custom::kMaxCustomNameLen);
+        if (wanted.empty())
+          continue;
+        const std::string identical = IdenticalLibraryItemName(fn.Get());
+        if (!identical.empty())
         {
-          if (why.find("too large") != std::string::npos)
-            tooLarge.push_back(base);
-          else
-            invalidIrs.emplace_back(base, why);
+          duplicates.emplace_back(wanted, identical);
           continue;
         }
-      }
-      const std::string leaf = LeafName(fn.Get());
-      // Copy the picked file into the VoLum-owned content library and store the
-      // resolvable registry-relative path. When no base dir is set (unit tests),
-      // ImportFileCopy returns "" and we fall back to the bare filename.
-      auto& store = volum::content::GlobalContentStore();
-      const char* const subDir = (mManageKind == ManageKind::IR) ? "ir" : "pedals";
-      const char* const idPrefix = (mManageKind == ManageKind::IR) ? "ir" : "pedal";
-      const std::string idp = volum::content::MintId(store.reg(), idPrefix);
-      std::string rel = store.ImportFileCopy(volum::content::PathFromUtf8(fn.Get()), subDir, idp);
-      if (rel.empty())
-      {
-        // With a base dir configured, an empty result means the copy itself failed
-        // - unreadable source, full or read-only disk. Recording the bare filename
-        // instead used to make that look like a successful import and left an entry
-        // in the library that could never load.
-        if (store.HasBaseDir())
+        const std::string base =
+          volum::custom::UniqueImportName(BaseName(fn.Get()), volum::custom::kMaxCustomNameLen,
+                                          [this](const std::string& n) { return NameTaken(n, -1); });
+        if (base.empty())
         {
-          failed.push_back(base);
+          failed.push_back(wanted);
           continue;
         }
-        rel = leaf; // unconfigured store (unit tests): nothing was copied anywhere
-      }
-
-      if (mManageKind == ManageKind::IR)
-      {
-        if (volum::custom::AddIR(base, rel) < 0)
+        // Parse IRs before copying them into the owned library. The same WAV loader
+        // used by the convolver catches renamed junk, empty/truncated files and
+        // unsupported WAV encodings at the import boundary.
+        if (mManageKind == ManageKind::IR)
         {
-          store.RemoveStoredFile(rel);
-          failed.push_back(base);
-          continue;
+          std::string why;
+          if (!volum::IrFileValidForImport(fn.Get(), why))
+          {
+            if (why.find("too large") != std::string::npos)
+              tooLarge.push_back(base);
+            else
+              invalidIrs.emplace_back(base, why);
+            continue;
+          }
         }
-      }
-      else
-      {
-        // Ask before adding, because -1 has two causes and the user needs to know
-        // which: a full capture pool is fixed by deleting a pedal, a library that
-        // will not write is not.
-        const bool slotsFull = volum::custom::PedalSlotsFull();
-        if (volum::custom::AddPedal(base, rel) < 0)
+        const std::string leaf = LeafName(fn.Get());
+        // Copy the picked file into the VoLum-owned content library and store the
+        // resolvable registry-relative path. When no base dir is set (unit tests),
+        // ImportFileCopy returns "" and we fall back to the bare filename.
+        auto& store = volum::content::GlobalContentStore();
+        const char* const subDir = (mManageKind == ManageKind::IR) ? "ir" : "pedals";
+        const char* const idPrefix = (mManageKind == ManageKind::IR) ? "ir" : "pedal";
+        const std::string idp = volum::content::MintId(store.reg(), idPrefix);
+        std::string rel = store.ImportFileCopy(volum::content::PathFromUtf8(fn.Get()), subDir, idp);
+        if (rel.empty())
         {
-          store.RemoveStoredFile(rel);
-          if (slotsFull)
-            pedalSlotsFull = true;
-          else
+          // With a base dir configured, an empty result means the copy itself failed
+          // - unreadable source, full or read-only disk. Recording the bare filename
+          // instead used to make that look like a successful import and left an entry
+          // in the library that could never load.
+          if (store.HasBaseDir())
+          {
             failed.push_back(base);
-          continue;
+            continue;
+          }
+          rel = leaf; // unconfigured store (unit tests): nothing was copied anywhere
         }
+
+        if (mManageKind == ManageKind::IR)
+        {
+          if (volum::custom::AddIR(base, rel) < 0)
+          {
+            store.RemoveStoredFile(rel);
+            failed.push_back(base);
+            continue;
+          }
+        }
+        else
+        {
+          // Ask before adding, because -1 has two causes and the user needs to know
+          // which: a full capture pool is fixed by deleting a pedal, a library that
+          // will not write is not.
+          const bool slotsFull = volum::custom::PedalSlotsFull();
+          if (volum::custom::AddPedal(base, rel) < 0)
+          {
+            store.RemoveStoredFile(rel);
+            if (slotsFull)
+              pedalSlotsFull = true;
+            else
+              failed.push_back(base);
+            continue;
+          }
+        }
+        if (base != wanted)
+          renamed.emplace_back(wanted, base);
+        ++added;
       }
-      if (base != wanted)
-        renamed.emplace_back(wanted, base);
-      ++added;
     }
 
     ReloadList();
@@ -1772,6 +1777,7 @@ private:
   // `src`, or "" when there is none.
   std::string IdenticalLibraryItemName(const char* src) const
   {
+    const std::lock_guard<std::recursive_mutex> contentStoreLock(volum::content::ContentStoreMutex());
     auto& store = volum::content::GlobalContentStore();
     std::vector<std::filesystem::path> stored;
     std::vector<std::string> names;

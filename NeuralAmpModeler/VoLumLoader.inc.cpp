@@ -471,8 +471,10 @@ std::string NeuralAmpModeler::_VolumCustomSupportCapturePath()
     if (volum::content::DefaultCaptureSelection(amp, s, c))
       rel = volum::content::CaptureFileFor(amp, s, c);
   }
-  return rel.empty() ? std::string()
-                     : volum::content::PathToUtf8(volum::content::GlobalContentStore().ResolveStored(rel));
+  if (rel.empty())
+    return {};
+  const std::lock_guard<std::recursive_mutex> contentStoreLock(volum::content::ContentStoreMutex());
+  return volum::content::PathToUtf8(volum::content::GlobalContentStore().ResolveStored(rel));
 }
 
 void NeuralAmpModeler::_VolumRequestSupportModelLoad()

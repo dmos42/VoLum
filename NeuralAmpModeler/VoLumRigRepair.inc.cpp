@@ -74,8 +74,11 @@ std::string NeuralAmpModeler::_VolumPlanLibraryDelete(volum::rig::LibraryKind ki
   auto item = VolumMakeLibraryItemRef(kind, id, displayName);
   // Manage deletes presets from the active owner's bank (_VolumClaimPresetOps).
   if (kind == volum::rig::LibraryKind::Preset)
-    for (const int program :
-         volum::content::MidiSlotsHoldingSound(volum::content::GlobalContentStore().reg(), _VolumActiveOwnerKey(), id))
+    for (const int program : [&] {
+           const std::lock_guard<std::recursive_mutex> contentStoreLock(volum::content::ContentStoreMutex());
+           return volum::content::MidiSlotsHoldingSound(
+             volum::content::GlobalContentStore().reg(), _VolumActiveOwnerKey(), id);
+         }())
       item.playSwitches.push_back(volum::PlayProgramLabel(program).c_str());
   mVolumPendingRigRepair = volum::rig::PlanDelete(_VolumSnapshotSoundingRig(), item, labels);
   return mVolumPendingRigRepair.confirmBody;
@@ -189,63 +192,68 @@ void NeuralAmpModeler::_VolumRepairRigForMissingContent()
   volum::rig::RigRepairPlan plan;
   plan.after = rig;
 
-  const auto& reg = volum::content::GlobalContentStore().reg();
-  auto ampGone = [&reg](const std::string& id) {
-    if (id.empty())
-      return false;
-    for (const auto& a : reg.amps)
-      if (a.id == id)
+  // The plan reads the registry throughout (the gone? lambdas capture reg), so
+  // one lock spans the plan; the repair itself applies outside it.
+  {
+    const std::lock_guard<std::recursive_mutex> contentStoreLock(volum::content::ContentStoreMutex());
+    const auto& reg = volum::content::GlobalContentStore().reg();
+    auto ampGone = [&reg](const std::string& id) {
+      if (id.empty())
         return false;
-    return true;
-  };
-  auto irGone = [&reg](const std::string& id) {
-    if (id.empty())
-      return false;
-    for (const auto& ir : reg.irs)
-      if (ir.id == id)
+      for (const auto& a : reg.amps)
+        if (a.id == id)
+          return false;
+      return true;
+    };
+    auto irGone = [&reg](const std::string& id) {
+      if (id.empty())
         return false;
-    return true;
-  };
-  auto pedalGone = [&reg](int capture) {
-    if (capture < volum::content::kCustomPedalIndexBase)
-      return false; // factory capture, always there
-    for (const auto& p : reg.pedals)
-      if (p.legacyIndex == capture)
-        return false;
-    return true;
-  };
+      for (const auto& ir : reg.irs)
+        if (ir.id == id)
+          return false;
+      return true;
+    };
+    auto pedalGone = [&reg](int capture) {
+      if (capture < volum::content::kCustomPedalIndexBase)
+        return false; // factory capture, always there
+      for (const auto& p : reg.pedals)
+        if (p.legacyIndex == capture)
+          return false;
+      return true;
+    };
 
-  using volum::rig::RigRepair;
-  if (volum::rig::SiblingDeletedAmpNeedsRepair(ampGone(rig.mainCustomAmpId)))
-  {
-    plan.repairs.push_back(RigRepair::RevertMainToFactoryAmp);
-    plan.after.mainCustomAmpId.clear();
-  }
-  if (rig.dualAmpActive && volum::rig::SiblingDeletedAmpNeedsRepair(ampGone(rig.supportCustomAmpId)))
-  {
-    plan.repairs.push_back(RigRepair::DropSupportLane);
-    plan.after.dualAmpActive = false;
-    plan.after.supportCustomAmpId.clear();
-  }
-  if (irGone(rig.activeIrId))
-  {
-    plan.repairs.push_back(RigRepair::ClearMainIr);
-    plan.after.activeIrId.clear();
-  }
-  if (rig.dualAmpActive && irGone(rig.supportActiveIrId))
-  {
-    plan.repairs.push_back(RigRepair::ClearSupportIr);
-    plan.after.supportActiveIrId.clear();
-  }
-  if (pedalGone(rig.preCapture[0]))
-  {
-    plan.repairs.push_back(RigRepair::ClearPreSlot1);
-    plan.after.preCapture[0] = 0;
-  }
-  if (pedalGone(rig.preCapture[1]))
-  {
-    plan.repairs.push_back(RigRepair::ClearPreSlot2);
-    plan.after.preCapture[1] = 0;
+    using volum::rig::RigRepair;
+    if (volum::rig::SiblingDeletedAmpNeedsRepair(ampGone(rig.mainCustomAmpId)))
+    {
+      plan.repairs.push_back(RigRepair::RevertMainToFactoryAmp);
+      plan.after.mainCustomAmpId.clear();
+    }
+    if (rig.dualAmpActive && volum::rig::SiblingDeletedAmpNeedsRepair(ampGone(rig.supportCustomAmpId)))
+    {
+      plan.repairs.push_back(RigRepair::DropSupportLane);
+      plan.after.dualAmpActive = false;
+      plan.after.supportCustomAmpId.clear();
+    }
+    if (irGone(rig.activeIrId))
+    {
+      plan.repairs.push_back(RigRepair::ClearMainIr);
+      plan.after.activeIrId.clear();
+    }
+    if (rig.dualAmpActive && irGone(rig.supportActiveIrId))
+    {
+      plan.repairs.push_back(RigRepair::ClearSupportIr);
+      plan.after.supportActiveIrId.clear();
+    }
+    if (pedalGone(rig.preCapture[0]))
+    {
+      plan.repairs.push_back(RigRepair::ClearPreSlot1);
+      plan.after.preCapture[0] = 0;
+    }
+    if (pedalGone(rig.preCapture[1]))
+    {
+      plan.repairs.push_back(RigRepair::ClearPreSlot2);
+      plan.after.preCapture[1] = 0;
+    }
   }
   _VolumApplyRigRepair(plan);
 }

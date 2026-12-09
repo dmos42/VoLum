@@ -1322,6 +1322,9 @@ void NeuralAmpModeler::_BuildVoLumLayout(IGraphics* pGraphics)
           // editIdx >= 0 -> the user edited an existing amp: mutate that entry
           // in place so we don't spawn a duplicate. Otherwise append a new one.
           auto& store = volum::content::GlobalContentStore();
+          // One lock spans the registry lookup, the capture copies and the
+          // commit so a sibling editor cannot observe a half-saved amp.
+          const std::lock_guard<std::recursive_mutex> contentStoreLock(volum::content::ContentStoreMutex());
           volum::custom::CustomAmp amp = ampIn;
 
           // Re-resolve the target by identity rather than trusting the list

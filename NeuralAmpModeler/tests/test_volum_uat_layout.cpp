@@ -579,7 +579,10 @@ TEST_CASE("Preset delete confirmation is planned with the PLAY switches that hol
   REQUIRE(end != std::string::npos);
   const std::string body = repair.substr(plan, end - plan);
   CHECK(body.find("item.playSwitches.push_back(volum::PlayProgramLabel(program).c_str());") != std::string::npos);
-  CHECK(body.find("MidiSlotsHoldingSound(volum::content::GlobalContentStore().reg(), _VolumActiveOwnerKey(), id)")
+  // The lookup now runs inside a store-lock lambda, so the arguments are matched
+  // apart from the call name rather than as one single-line fragment.
+  CHECK(body.find("MidiSlotsHoldingSound(") != std::string::npos);
+  CHECK(body.find("volum::content::GlobalContentStore().reg(), _VolumActiveOwnerKey(), id")
         != std::string::npos);
   CHECK(body.find("PlanDelete(_VolumSnapshotSoundingRig(), item, labels)") != std::string::npos);
 }

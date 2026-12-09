@@ -419,6 +419,7 @@ private:
   {
     mRows.clear();
     mAlsoIncluding.clear();
+    const std::lock_guard<std::recursive_mutex> contentStoreLock(volum::content::ContentStoreMutex());
     const auto& reg = volum::content::GlobalContentStore().reg();
 
     if (mScope == Scope::Amps)
@@ -456,7 +457,10 @@ private:
   // lock those rows: a requirement is not a choice.
   void _RecomputeClosure()
   {
-    const auto plan = volum::pack::BuildExportPlan(volum::content::GlobalContentStore().reg(), _Selection());
+    const auto plan = [&] {
+      const std::lock_guard<std::recursive_mutex> contentStoreLock(volum::content::ContentStoreMutex());
+      return volum::pack::BuildExportPlan(volum::content::GlobalContentStore().reg(), _Selection());
+    }();
     mAlsoIncluding.clear();
     for (const auto& s : plan.alsoIncluding)
       if (std::find(mAlsoIncluding.begin(), mAlsoIncluding.end(), s) == mAlsoIncluding.end())
@@ -678,6 +682,7 @@ private:
     mImportRows.clear();
     if (!mPack.ok)
       return;
+    const std::lock_guard<std::recursive_mutex> contentStoreLock(volum::content::ContentStoreMutex());
     const auto& reg = volum::content::GlobalContentStore().reg();
 
     for (const auto& item : volum::pack::ImportItems(reg, mPack, mSoundingIds))

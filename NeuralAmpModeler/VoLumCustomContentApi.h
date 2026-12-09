@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 // VoLum 1.2.0 custom-content session API (F5-F8).
 //
@@ -9,14 +9,20 @@
 // (It was once named VoLumCustomContentMock.h, from when it held an in-memory
 // mock; it is production code now, not a test mock.)
 //
-//   - Getters (MockCustomAmps, MockIRLibrary, ...) rebuild a cached projection
-//     of the registry each call and return a reference to it. Callers read them
-//     immediately (never hold across a mutation), so the rebuild-per-call cache
-//     is safe.
+//   - Getters (MockCustomAmps, MockIRLibrary, ...) rebuild a projection of the
+//     registry each call and return it by value, under the store's mutex. (They
+//     used to refill a function-local static and return a reference to it, which
+//     two editor threads could refill at the same time.)
 //   - Mutators (Add*/Update*/Remove*/Rename*/Delete*/*Preset) edit the registry
-//     through stable opaque ids and call Save(). In unit tests the global store
-//     has an empty base dir, so Save() is a no-op and the real user content
-//     directory is never touched.
+//     through stable opaque ids and call Save(). Every registry access below
+//     holds content::ContentStoreMutex() - the library is process-global and a
+//     host with two editors open runs this layer on two UI threads at once. The
+//     mutex is recursive, so wrappers that call each other (and Save()) nest.
+//     In unit tests the global store has an empty base dir, so Save() is a no-op
+//     and the real user content directory is never touched.
+//   - The preset ops that run plugin hooks (capture/apply) do so OUTSIDE the
+//     store lock, as the hook contract requires: the hook calls back into an
+//     editor and must never wait on a writer holding the library over file IO.
 //
 // The pure manifest model + (speaker x channel) helpers live in
 // VoLumCustomModel.h (included here and by the store). Preset banks are keyed by
@@ -69,37 +75,37 @@ inline CustomAmp MockDemoCustomAmp()
 // Custom amps (F6) - projected from the registry
 // ---------------------------------------------------------------------------
 
-inline std::vector<std::string>& MockCustomAmps()
+inline std::vector<std::string> MockCustomAmps()
 {
-  static std::vector<std::string> v;
-  v.clear();
+  std::lock_guard<std::recursive_mutex> contentStoreLock(content::ContentStoreMutex());
+  std::vector<std::string> v;
   for (const auto& a : Store().reg().amps)
     v.push_back(a.name);
   return v;
 }
 
-inline std::vector<int>& MockCustomAmpArts()
+inline std::vector<int> MockCustomAmpArts()
 {
-  static std::vector<int> v;
-  v.clear();
+  std::lock_guard<std::recursive_mutex> contentStoreLock(content::ContentStoreMutex());
+  std::vector<int> v;
   for (const auto& a : Store().reg().amps)
     v.push_back(a.art);
   return v;
 }
 
-inline std::vector<std::array<std::string, kNumCabSlots>>& MockCustomAmpCabs()
+inline std::vector<std::array<std::string, kNumCabSlots>> MockCustomAmpCabs()
 {
-  static std::vector<std::array<std::string, kNumCabSlots>> v;
-  v.clear();
+  std::lock_guard<std::recursive_mutex> contentStoreLock(content::ContentStoreMutex());
+  std::vector<std::array<std::string, kNumCabSlots>> v;
   for (const auto& a : Store().reg().amps)
     v.push_back(a.cabNames);
   return v;
 }
 
-inline std::vector<std::vector<CustomNamFile>>& MockCustomAmpFiles()
+inline std::vector<std::vector<CustomNamFile>> MockCustomAmpFiles()
 {
-  static std::vector<std::vector<CustomNamFile>> v;
-  v.clear();
+  std::lock_guard<std::recursive_mutex> contentStoreLock(content::ContentStoreMutex());
+  std::vector<std::vector<CustomNamFile>> v;
   for (const auto& a : Store().reg().amps)
     v.push_back(a.files);
   return v;
@@ -107,6 +113,7 @@ inline std::vector<std::vector<CustomNamFile>>& MockCustomAmpFiles()
 
 inline int CustomAmpArt(int idx)
 {
+  std::lock_guard<std::recursive_mutex> contentStoreLock(content::ContentStoreMutex());
   const auto& amps = Store().reg().amps;
   return (idx >= 0 && idx < (int)amps.size()) ? amps[(size_t)idx].art : 0;
 }
@@ -115,6 +122,7 @@ inline int CustomAmpArt(int idx)
 // the index-based UI to the id-keyed registry (scenes, support refs, presets).
 inline std::string CustomAmpIdAt(int idx)
 {
+  std::lock_guard<std::recursive_mutex> contentStoreLock(content::ContentStoreMutex());
   const auto& amps = Store().reg().amps;
   return (idx >= 0 && idx < (int)amps.size()) ? amps[(size_t)idx].id : std::string();
 }
@@ -122,6 +130,7 @@ inline std::string CustomAmpIdAt(int idx)
 // Index of a custom amp by id (-1 when not found).
 inline int CustomAmpIndexById(const std::string& id)
 {
+  std::lock_guard<std::recursive_mutex> contentStoreLock(content::ContentStoreMutex());
   if (id.empty())
     return -1;
   const auto& amps = Store().reg().amps;
@@ -152,6 +161,7 @@ inline std::string SceneIdForFocusedAmp(const std::string& focusedId)
 
 inline CustomAmp CustomAmpAt(int idx)
 {
+  std::lock_guard<std::recursive_mutex> contentStoreLock(content::ContentStoreMutex());
   const auto& amps = Store().reg().amps;
   if (idx < 0 || idx >= (int)amps.size())
     return CustomAmp{};
@@ -162,6 +172,7 @@ inline CustomAmp CustomAmpAt(int idx)
 // minting a stable id. Returns its index.
 inline int AddCustomAmp(const CustomAmp& amp)
 {
+  std::lock_guard<std::recursive_mutex> contentStoreLock(content::ContentStoreMutex());
   auto& reg = Store().reg();
   CustomAmp a = amp;
   NormalizeAmpCabNames(a);
@@ -193,6 +204,7 @@ inline int AddCustomAmp(const CustomAmp& amp)
 // name unique against the *other* amps. Returns the index, or -1 if out of range.
 inline int UpdateCustomAmp(int idx, const CustomAmp& amp)
 {
+  std::lock_guard<std::recursive_mutex> contentStoreLock(content::ContentStoreMutex());
   auto& reg = Store().reg();
   if (idx < 0 || idx >= (int)reg.amps.size())
     return -1;
@@ -246,6 +258,7 @@ inline int AddCustomAmp(const std::string& name, int art = 0)
 
 inline void RemoveCustomAmp(int idx)
 {
+  std::lock_guard<std::recursive_mutex> contentStoreLock(content::ContentStoreMutex());
   auto& reg = Store().reg();
   if (idx < 0 || idx >= (int)reg.amps.size())
     return;
@@ -257,19 +270,19 @@ inline void RemoveCustomAmp(int idx)
 // IR library (F7) - projected from the registry
 // ---------------------------------------------------------------------------
 
-inline std::vector<std::string>& MockIRLibrary()
+inline std::vector<std::string> MockIRLibrary()
 {
-  static std::vector<std::string> v;
-  v.clear();
+  std::lock_guard<std::recursive_mutex> contentStoreLock(content::ContentStoreMutex());
+  std::vector<std::string> v;
   for (const auto& ir : Store().reg().irs)
     v.push_back(ir.name);
   return v;
 }
 
-inline std::vector<std::string>& MockIRFiles()
+inline std::vector<std::string> MockIRFiles()
 {
-  static std::vector<std::string> v;
-  v.clear();
+  std::lock_guard<std::recursive_mutex> contentStoreLock(content::ContentStoreMutex());
+  std::vector<std::string> v;
   for (const auto& ir : Store().reg().irs)
     v.push_back(ir.file);
   return v;
@@ -277,18 +290,21 @@ inline std::vector<std::string>& MockIRFiles()
 
 inline std::string IRFileAt(int idx)
 {
+  std::lock_guard<std::recursive_mutex> contentStoreLock(content::ContentStoreMutex());
   const auto& irs = Store().reg().irs;
   return (idx >= 0 && idx < (int)irs.size()) ? irs[(size_t)idx].file : std::string();
 }
 
 inline std::string IRIdAt(int idx)
 {
+  std::lock_guard<std::recursive_mutex> contentStoreLock(content::ContentStoreMutex());
   const auto& irs = Store().reg().irs;
   return (idx >= 0 && idx < (int)irs.size()) ? irs[(size_t)idx].id : std::string();
 }
 
 inline int IRIndexById(const std::string& id)
 {
+  std::lock_guard<std::recursive_mutex> contentStoreLock(content::ContentStoreMutex());
   if (id.empty())
     return -1;
   const auto& irs = Store().reg().irs;
@@ -305,6 +321,7 @@ inline int IRIndexById(const std::string& id)
 // entry that exists only in memory would look imported until the next restart.
 inline int AddIR(const std::string& name, const std::string& file = "")
 {
+  std::lock_guard<std::recursive_mutex> contentStoreLock(content::ContentStoreMutex());
   auto& reg = Store().reg();
   content::IRItem it;
   it.id = content::MintId(reg, "ir");
@@ -321,6 +338,7 @@ inline int AddIR(const std::string& name, const std::string& file = "")
 
 inline void RenameIR(int idx, const std::string& name)
 {
+  std::lock_guard<std::recursive_mutex> contentStoreLock(content::ContentStoreMutex());
   auto& irs = Store().reg().irs;
   if (idx >= 0 && idx < (int)irs.size() && !name.empty())
   {
@@ -331,6 +349,7 @@ inline void RenameIR(int idx, const std::string& name)
 
 inline void DeleteIR(int idx)
 {
+  std::lock_guard<std::recursive_mutex> contentStoreLock(content::ContentStoreMutex());
   auto& irs = Store().reg().irs;
   if (idx >= 0 && idx < (int)irs.size())
   {
@@ -341,6 +360,7 @@ inline void DeleteIR(int idx)
 
 inline std::string IRNameAt(int idx)
 {
+  std::lock_guard<std::recursive_mutex> contentStoreLock(content::ContentStoreMutex());
   const auto& irs = Store().reg().irs;
   return (idx >= 0 && idx < (int)irs.size()) ? irs[(size_t)idx].name : std::string();
 }
@@ -350,6 +370,7 @@ inline std::string IRNameAt(int idx)
 // come from a selection gathered before an unrelated reload moved the rows.
 inline int DeleteIRsByIds(const std::vector<std::string>& ids)
 {
+  std::lock_guard<std::recursive_mutex> contentStoreLock(content::ContentStoreMutex());
   int removed = 0;
   for (const auto& id : ids)
   {
@@ -369,6 +390,7 @@ inline int DeleteIRsByIds(const std::vector<std::string>& ids)
 // row, so reordering cannot retarget a sounding lane or a saved preset.
 inline bool MoveIR(int from, int to)
 {
+  std::lock_guard<std::recursive_mutex> contentStoreLock(content::ContentStoreMutex());
   auto& irs = Store().reg().irs;
   if (from < 0 || from >= (int)irs.size() || to < 0 || to >= (int)irs.size() || from == to)
     return false;
@@ -386,6 +408,7 @@ inline bool MoveIR(int from, int to)
 // unknown id) returns false and moves nothing.
 inline bool MoveIRById(const std::string& id, int delta)
 {
+  std::lock_guard<std::recursive_mutex> contentStoreLock(content::ContentStoreMutex());
   const int from = IRIndexById(id);
   if (from < 0)
     return false;
@@ -404,6 +427,7 @@ struct IRShaping
 
 inline IRShaping IRShapingAt(int idx)
 {
+  std::lock_guard<std::recursive_mutex> contentStoreLock(content::ContentStoreMutex());
   const auto& irs = Store().reg().irs;
   if (idx < 0 || idx >= (int)irs.size())
     return {};
@@ -413,6 +437,7 @@ inline IRShaping IRShapingAt(int idx)
 
 inline IRShaping IRShapingById(const std::string& id)
 {
+  std::lock_guard<std::recursive_mutex> contentStoreLock(content::ContentStoreMutex());
   return IRShapingAt(IRIndexById(id));
 }
 
@@ -420,6 +445,7 @@ inline IRShaping IRShapingById(const std::string& id)
 // the entry calibrated so the auto-normalize migration never overwrites a user edit.
 inline void SetIRShaping(int idx, double trimDb, double lowCutHz, double highCutHz)
 {
+  std::lock_guard<std::recursive_mutex> contentStoreLock(content::ContentStoreMutex());
   auto& irs = Store().reg().irs;
   if (idx < 0 || idx >= (int)irs.size())
     return;
@@ -434,19 +460,19 @@ inline void SetIRShaping(int idx, double trimDb, double lowCutHz, double highCut
 // Imported pedal captures (F8) - projected from the registry
 // ---------------------------------------------------------------------------
 
-inline std::vector<std::string>& MockCustomPedals()
+inline std::vector<std::string> MockCustomPedals()
 {
-  static std::vector<std::string> v;
-  v.clear();
+  std::lock_guard<std::recursive_mutex> contentStoreLock(content::ContentStoreMutex());
+  std::vector<std::string> v;
   for (const auto& p : Store().reg().pedals)
     v.push_back(p.name);
   return v;
 }
 
-inline std::vector<std::string>& MockPedalFiles()
+inline std::vector<std::string> MockPedalFiles()
 {
-  static std::vector<std::string> v;
-  v.clear();
+  std::lock_guard<std::recursive_mutex> contentStoreLock(content::ContentStoreMutex());
+  std::vector<std::string> v;
   for (const auto& p : Store().reg().pedals)
     v.push_back(p.file);
   return v;
@@ -454,6 +480,7 @@ inline std::vector<std::string>& MockPedalFiles()
 
 inline std::string PedalFileAt(int idx)
 {
+  std::lock_guard<std::recursive_mutex> contentStoreLock(content::ContentStoreMutex());
   const auto& peds = Store().reg().pedals;
   return (idx >= 0 && idx < (int)peds.size()) ? peds[(size_t)idx].file : std::string();
 }
@@ -461,18 +488,21 @@ inline std::string PedalFileAt(int idx)
 // Stable PRE-capture index assigned to an imported pedal (0 when out of range).
 inline int PedalLegacyIndexAt(int idx)
 {
+  std::lock_guard<std::recursive_mutex> contentStoreLock(content::ContentStoreMutex());
   const auto& peds = Store().reg().pedals;
   return (idx >= 0 && idx < (int)peds.size()) ? peds[(size_t)idx].legacyIndex : 0;
 }
 
 inline std::string PedalIdAt(int idx)
 {
+  std::lock_guard<std::recursive_mutex> contentStoreLock(content::ContentStoreMutex());
   const auto& peds = Store().reg().pedals;
   return (idx >= 0 && idx < (int)peds.size()) ? peds[(size_t)idx].id : std::string();
 }
 
 inline int PedalIndexById(const std::string& id)
 {
+  std::lock_guard<std::recursive_mutex> contentStoreLock(content::ContentStoreMutex());
   if (id.empty())
     return -1;
   const auto& peds = Store().reg().pedals;
@@ -487,6 +517,7 @@ inline int PedalIndexById(const std::string& id)
 // import speaks in library ids, so the two have to meet somewhere.
 inline int PedalLegacyIndexById(const std::string& id)
 {
+  std::lock_guard<std::recursive_mutex> contentStoreLock(content::ContentStoreMutex());
   if (id.empty())
     return -1;
   for (const auto& p : Store().reg().pedals)
@@ -499,6 +530,7 @@ inline int PedalLegacyIndexById(const std::string& id)
 // scene/preset/param stores). Returns "" when no pedal owns that index.
 inline std::string PedalNameByLegacy(int legacyIndex)
 {
+  std::lock_guard<std::recursive_mutex> contentStoreLock(content::ContentStoreMutex());
   for (const auto& p : Store().reg().pedals)
     if (p.legacyIndex == legacyIndex)
       return p.name;
@@ -507,6 +539,7 @@ inline std::string PedalNameByLegacy(int legacyIndex)
 
 inline std::string PedalStoredPathByLegacy(int legacyIndex)
 {
+  std::lock_guard<std::recursive_mutex> contentStoreLock(content::ContentStoreMutex());
   for (const auto& p : Store().reg().pedals)
     if (p.legacyIndex == legacyIndex)
       return p.file;
@@ -518,6 +551,7 @@ inline std::string PedalStoredPathByLegacy(int legacyIndex)
 // AddPedal returns -1, which used to be reported to the user as the first one.
 inline bool PedalSlotsFull()
 {
+  std::lock_guard<std::recursive_mutex> contentStoreLock(content::ContentStoreMutex());
   return Store().reg().nextPedalIndex > content::kCustomPedalIndexMax;
 }
 
@@ -528,6 +562,7 @@ inline bool PedalSlotsFull()
 // an existing one. Callers must handle -1.
 inline int AddPedal(const std::string& name, const std::string& file = "", const std::string& group = "")
 {
+  std::lock_guard<std::recursive_mutex> contentStoreLock(content::ContentStoreMutex());
   auto& reg = Store().reg();
   if (reg.nextPedalIndex > content::kCustomPedalIndexMax)
     return -1;
@@ -554,6 +589,7 @@ inline int AddPedal(const std::string& name, const std::string& file = "", const
 
 inline void RenamePedal(int idx, const std::string& name)
 {
+  std::lock_guard<std::recursive_mutex> contentStoreLock(content::ContentStoreMutex());
   auto& peds = Store().reg().pedals;
   if (idx >= 0 && idx < (int)peds.size() && !name.empty())
   {
@@ -564,6 +600,7 @@ inline void RenamePedal(int idx, const std::string& name)
 
 inline void DeletePedal(int idx)
 {
+  std::lock_guard<std::recursive_mutex> contentStoreLock(content::ContentStoreMutex());
   auto& peds = Store().reg().pedals;
   if (idx >= 0 && idx < (int)peds.size())
   {
@@ -588,14 +625,27 @@ inline void DeletePedal(int idx)
 // with two editors open, whichever one last switched amps owned the global, and an
 // operation from the other one landed in the wrong amp's bank. Callers that know
 // their own owner key - which every plugin instance does - pass it.
-inline std::string& ActivePresetOwnerKey()
+inline std::mutex& ActivePresetOwnerMutex()
+{
+  static std::mutex m;
+  return m;
+}
+// One shared slot: the getter and the setter must name the same static, or a set
+// would silently land in a copy and every op would route to the factory bank.
+inline std::string& ActivePresetOwnerSlot()
 {
   static std::string key = content::FactoryOwnerKey(0);
   return key;
 }
+inline std::string ActivePresetOwnerKey()
+{
+  std::lock_guard<std::mutex> lock(ActivePresetOwnerMutex());
+  return ActivePresetOwnerSlot();
+}
 inline void SetActivePresetOwner(const std::string& key)
 {
-  ActivePresetOwnerKey() = key;
+  std::lock_guard<std::mutex> lock(ActivePresetOwnerMutex());
+  ActivePresetOwnerSlot() = key;
 }
 
 // The plugin installs these so registry preset ops capture/apply the *real* live
@@ -761,6 +811,7 @@ inline void ClearPresetHooksIfOwnedBy(const void* owner)
 
 inline std::vector<std::string> PresetsForOwner(const std::string& ownerKey)
 {
+  std::lock_guard<std::recursive_mutex> contentStoreLock(content::ContentStoreMutex());
   const auto& banks = Store().reg().presetBanks;
   auto it = banks.find(ownerKey);
   std::vector<std::string> names;
@@ -777,6 +828,7 @@ inline std::vector<std::string> MockPresetsForAmp(int /*ampIdx*/)
 
 inline int PresetIndexByIdForOwner(const std::string& ownerKey, const std::string& id)
 {
+  std::lock_guard<std::recursive_mutex> contentStoreLock(content::ContentStoreMutex());
   if (id.empty())
     return -1;
   const auto& banks = Store().reg().presetBanks;
@@ -798,6 +850,12 @@ inline int AddPresetForOwner(const std::string& ownerKey, const std::string& nam
   PresetSettingsCapture capture;
   if (ResolvePresetCapture(capture) == PresetHookResolve::Refuse)
     return -1;
+  // The hook calls back into an editor; it must run before the store lock is
+  // taken, never while another writer holds the library over file IO.
+  VoLumAmpSettings captured;
+  if (capture)
+    captured = capture();
+  std::lock_guard<std::recursive_mutex> contentStoreLock(content::ContentStoreMutex());
   auto& reg = Store().reg();
   auto& bank = reg.presetBanks[ownerKey];
   const std::string fallback = name.empty() ? "Preset" : name;
@@ -819,8 +877,7 @@ inline int AddPresetForOwner(const std::string& ownerKey, const std::string& nam
   content::Preset pr;
   pr.id = content::MintId(reg, "preset");
   pr.name = unique;
-  if (capture)
-    pr.settings = capture();
+  pr.settings = captured;
   const std::string id = pr.id;
   bank.push_back(std::move(pr));
   // Save() replaces the registry with the merge of disk and memory, so `bank`
@@ -842,12 +899,16 @@ inline bool OverwritePresetForOwner(const std::string& ownerKey, int idx)
   PresetSettingsCapture capture;
   if (ResolvePresetCapture(capture) == PresetHookResolve::Refuse)
     return false;
+  // Snapshot outside the store lock (see AddPresetForOwner).
+  VoLumAmpSettings captured;
+  if (capture)
+    captured = capture();
+  std::lock_guard<std::recursive_mutex> contentStoreLock(content::ContentStoreMutex());
   auto& banks = Store().reg().presetBanks;
   auto it = banks.find(ownerKey);
   if (it == banks.end() || idx < 0 || idx >= (int)it->second.size())
     return true;
-  if (capture)
-    it->second[(size_t)idx].settings = capture();
+  it->second[(size_t)idx].settings = captured;
   Store().Save();
   return true;
 }
@@ -865,12 +926,19 @@ inline bool RecallPresetForOwner(const std::string& ownerKey, int idx)
   PresetSettingsApply apply;
   if (ResolvePresetApply(apply) == PresetHookResolve::Refuse)
     return false;
-  auto& banks = Store().reg().presetBanks;
-  auto it = banks.find(ownerKey);
-  if (it == banks.end() || idx < 0 || idx >= (int)it->second.size())
-    return true;
+  VoLumAmpSettings snapshot;
+  {
+    // Copy the snapshot out under the lock, then apply it outside: the hook
+    // walks the live control tree and must not wait on the library.
+    std::lock_guard<std::recursive_mutex> contentStoreLock(content::ContentStoreMutex());
+    auto& banks = Store().reg().presetBanks;
+    auto it = banks.find(ownerKey);
+    if (it == banks.end() || idx < 0 || idx >= (int)it->second.size())
+      return true;
+    snapshot = it->second[(size_t)idx].settings;
+  }
   if (apply)
-    apply(it->second[(size_t)idx].settings);
+    apply(snapshot);
   return true;
 }
 
@@ -881,6 +949,7 @@ inline void RecallPreset(int /*ampIdx*/, int idx)
 
 inline std::string PresetIdAtForOwner(const std::string& ownerKey, int idx)
 {
+  std::lock_guard<std::recursive_mutex> contentStoreLock(content::ContentStoreMutex());
   const auto& banks = Store().reg().presetBanks;
   auto it = banks.find(ownerKey);
   if (it == banks.end() || idx < 0 || idx >= (int)it->second.size())
@@ -900,6 +969,7 @@ inline int PresetIndexById(const std::string& id)
 
 inline void RenamePresetForOwner(const std::string& ownerKey, int idx, const std::string& name)
 {
+  std::lock_guard<std::recursive_mutex> contentStoreLock(content::ContentStoreMutex());
   auto& banks = Store().reg().presetBanks;
   auto it = banks.find(ownerKey);
   if (it == banks.end())
@@ -919,6 +989,7 @@ inline void RenamePreset(int /*ampIdx*/, int idx, const std::string& name)
 
 inline void DeletePresetForOwner(const std::string& ownerKey, int idx)
 {
+  std::lock_guard<std::recursive_mutex> contentStoreLock(content::ContentStoreMutex());
   auto& banks = Store().reg().presetBanks;
   auto it = banks.find(ownerKey);
   if (it == banks.end())

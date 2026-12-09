@@ -48,7 +48,10 @@ void NeuralAmpModeler::_VolumSetUiMode(volum::UiMode mode)
   // when two rows share the same sound — FocusSlotForLiveSound keeps current).
   if (mode == volum::UiMode::Play)
   {
-    const auto slots = volum::BuildPlaySlots(mVolumFactoryPresets, volum::content::GlobalContentStore().reg());
+    const auto slots = [&] {
+      const std::lock_guard<std::recursive_mutex> contentStoreLock(volum::content::ContentStoreMutex());
+      return volum::BuildPlaySlots(mVolumFactoryPresets, volum::content::GlobalContentStore().reg());
+    }();
     mVolumLastRecalledPlaySlot =
       volum::FocusSlotForLiveSound(slots, mVolumLastRecalledPlaySlot, _VolumActiveOwnerKey(), mVolumActivePresetId);
   }
@@ -62,8 +65,10 @@ void NeuralAmpModeler::_VolumSetUiMode(volum::UiMode mode)
 
 bool NeuralAmpModeler::_VolumStepPlaySlot(int dir)
 {
-  const auto& registry = volum::content::GlobalContentStore().reg();
-  const auto slots = volum::BuildPlaySlots(mVolumFactoryPresets, registry);
+  const auto slots = [&] {
+    const std::lock_guard<std::recursive_mutex> contentStoreLock(volum::content::ContentStoreMutex());
+    return volum::BuildPlaySlots(mVolumFactoryPresets, volum::content::GlobalContentStore().reg());
+  }();
   const int next = volum::StepAssignedSlot(slots, mVolumLastRecalledPlaySlot, dir);
   if (next < 0)
     return false;
@@ -99,6 +104,9 @@ bool NeuralAmpModeler::_VolumTogglePlayBypass(const char* paramName)
 void NeuralAmpModeler::_VolumAssignPlaySound(int slot, const volum::SoundChoice& sound)
 {
   auto& store = volum::content::GlobalContentStore();
+  // One lock spans the mutate-Save-rollback sequence: a sibling editor must not
+  // commit between our mutation and ours (the recursive mutex re-enters Save()).
+  const std::lock_guard<std::recursive_mutex> contentStoreLock(volum::content::ContentStoreMutex());
   const auto before = store.reg().midiSoundMap;
   if (!volum::content::AssignMidiSound(store.reg(), slot, sound.ampId, sound.presetId))
     return;
@@ -113,6 +121,9 @@ void NeuralAmpModeler::_VolumAssignPlaySound(int slot, const volum::SoundChoice&
 void NeuralAmpModeler::_VolumClearPlaySound(int slot)
 {
   auto& store = volum::content::GlobalContentStore();
+  // One lock spans the mutate-Save-rollback sequence: a sibling editor must not
+  // commit between our mutation and ours (the recursive mutex re-enters Save()).
+  const std::lock_guard<std::recursive_mutex> contentStoreLock(volum::content::ContentStoreMutex());
   const auto before = store.reg().midiSoundMap;
   if (!volum::content::ClearMidiSound(store.reg(), slot))
     return;
@@ -126,9 +137,12 @@ void NeuralAmpModeler::_VolumClearPlaySound(int slot)
 
 void NeuralAmpModeler::_VolumSyncLivePlaySlotFromActivePair()
 {
-  const int found =
-    volum::FindAssignedSlot(volum::BuildPlaySlots(mVolumFactoryPresets, volum::content::GlobalContentStore().reg()),
-                            _VolumActiveOwnerKey(), mVolumActivePresetId);
+  const int found = [&] {
+    const std::lock_guard<std::recursive_mutex> contentStoreLock(volum::content::ContentStoreMutex());
+    return volum::FindAssignedSlot(
+      volum::BuildPlaySlots(mVolumFactoryPresets, volum::content::GlobalContentStore().reg()),
+      _VolumActiveOwnerKey(), mVolumActivePresetId);
+  }();
   if (found >= 0)
     mVolumLastRecalledPlaySlot = found;
 }
@@ -137,7 +151,11 @@ void NeuralAmpModeler::_VolumReassignLivePlaySlotAfterSave(int slot)
 {
   if (slot < 0 || mVolumActivePresetId.empty())
     return;
-  if (!volum::content::MidiSoundAtSlot(volum::content::GlobalContentStore().reg(), slot))
+  const bool occupied = [&] {
+    const std::lock_guard<std::recursive_mutex> contentStoreLock(volum::content::ContentStoreMutex());
+    return volum::content::MidiSoundAtSlot(volum::content::GlobalContentStore().reg(), slot) != nullptr;
+  }();
+  if (!occupied)
     return;
   _VolumAssignPlaySound(slot, {_VolumActiveOwnerKey(), mVolumActivePresetId, {}, {}, false, 0, false});
 }
@@ -145,6 +163,9 @@ void NeuralAmpModeler::_VolumReassignLivePlaySlotAfterSave(int slot)
 void NeuralAmpModeler::_VolumInsertPlaySound(int fromSlot, int beforeSlot)
 {
   auto& store = volum::content::GlobalContentStore();
+  // One lock spans the mutate-Save-rollback sequence: a sibling editor must not
+  // commit between our mutation and ours (the recursive mutex re-enters Save()).
+  const std::lock_guard<std::recursive_mutex> contentStoreLock(volum::content::ContentStoreMutex());
   const auto before = store.reg().midiSoundMap;
   if (!volum::content::InsertMidiSoundAmongAssigned(store.reg(), fromSlot, beforeSlot))
     return;
@@ -162,6 +183,9 @@ void NeuralAmpModeler::_VolumInsertPlaySound(int fromSlot, int beforeSlot)
 void NeuralAmpModeler::_VolumSwapPlaySounds(int slotA, int slotB)
 {
   auto& store = volum::content::GlobalContentStore();
+  // One lock spans the mutate-Save-rollback sequence: a sibling editor must not
+  // commit between our mutation and ours (the recursive mutex re-enters Save()).
+  const std::lock_guard<std::recursive_mutex> contentStoreLock(volum::content::ContentStoreMutex());
   const auto before = store.reg().midiSoundMap;
   if (!volum::content::SwapMidiSoundSlots(store.reg(), slotA, slotB))
     return;
@@ -259,6 +283,7 @@ void NeuralAmpModeler::_VolumRefreshPlaySurface()
   }
 
   const bool dirty = _VolumLivePresetDirty();
+  const std::lock_guard<std::recursive_mutex> contentStoreLock(volum::content::ContentStoreMutex());
   const auto& registry = volum::content::GlobalContentStore().reg();
   auto slots = volum::BuildPlaySlots(mVolumFactoryPresets, registry);
   const std::string owner = _VolumActiveOwnerKey();
@@ -289,8 +314,10 @@ void NeuralAmpModeler::_VolumAddHeardPlaySound()
       _VolumRefreshPlaySurface();
       return;
     }
-    auto& store = volum::content::GlobalContentStore();
-    const int slot = volum::content::FirstFreeMidiSoundSlot(store.reg());
+    const int slot = [&] {
+      const std::lock_guard<std::recursive_mutex> contentStoreLock(volum::content::ContentStoreMutex());
+      return volum::content::FirstFreeMidiSoundSlot(volum::content::GlobalContentStore().reg());
+    }();
     if (!volum::AddHeardMarksLive(slot, mVolumActivePresetId.empty()))
     {
       if (auto* gfx = GetUI())
@@ -322,10 +349,17 @@ void NeuralAmpModeler::_VolumFocusBuildEffect(int focus)
 bool NeuralAmpModeler::VolumRecallSound(const std::string& ampId, const std::string& presetId)
 {
   volum::SoundChoice resolved;
-  if (!volum::ResolveSound(mVolumFactoryPresets, volum::content::GlobalContentStore().reg(), ampId, presetId, resolved))
-    return false;
-  const auto settings =
-    volum::ResolveSoundSettings(mVolumFactoryPresets, volum::content::GlobalContentStore().reg(), ampId, presetId);
+  {
+    const std::lock_guard<std::recursive_mutex> contentStoreLock(volum::content::ContentStoreMutex());
+    if (!volum::ResolveSound(mVolumFactoryPresets, volum::content::GlobalContentStore().reg(), ampId, presetId,
+                             resolved))
+      return false;
+  }
+  const auto settings = [&] {
+    const std::lock_guard<std::recursive_mutex> contentStoreLock(volum::content::ContentStoreMutex());
+    return volum::ResolveSoundSettings(mVolumFactoryPresets, volum::content::GlobalContentStore().reg(), ampId,
+                                       presetId);
+  }();
   if (!settings)
     return false;
 

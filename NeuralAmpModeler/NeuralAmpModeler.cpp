@@ -1106,7 +1106,10 @@ void NeuralAmpModeler::OnIdle()
 
   if (const auto slot = mVolumMidiQueue.Drain())
   {
-    const auto sound = volum::content::ResolveMidiSound(volum::content::GlobalContentStore().reg(), *slot);
+    const auto sound = [&] {
+      const std::lock_guard<std::recursive_mutex> contentStoreLock(volum::content::ContentStoreMutex());
+      return volum::content::ResolveMidiSound(volum::content::GlobalContentStore().reg(), *slot);
+    }();
     if (sound && _VolumRecallSound(sound->ampId, sound->presetId))
     {
       mVolumLastRecalledPlaySlot = *slot;
@@ -1153,7 +1156,10 @@ void NeuralAmpModeler::OnIdle()
       const std::string rel = volum::content::CaptureFileFor(amp, mVolumCustomMainSlot, mVolumCustomMainChannel);
       if (!rel.empty())
       {
-        fileToLoad = volum::content::PathToUtf8(volum::content::GlobalContentStore().ResolveStored(rel));
+        fileToLoad = [&] {
+          const std::lock_guard<std::recursive_mutex> contentStoreLock(volum::content::ContentStoreMutex());
+          return volum::content::PathToUtf8(volum::content::GlobalContentStore().ResolveStored(rel));
+        }();
         customMainLoad = true;
       }
       else
@@ -1671,6 +1677,7 @@ void NeuralAmpModeler::_VolumRestoreSessionSelection()
   }
   else
   {
+    const std::lock_guard<std::recursive_mutex> contentStoreLock(volum::content::ContentStoreMutex());
     const auto& banks = volum::content::GlobalContentStore().reg().presetBanks;
     auto it = banks.find(_VolumActiveOwnerKey());
     if (it != banks.end())

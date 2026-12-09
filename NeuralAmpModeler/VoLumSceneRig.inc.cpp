@@ -147,7 +147,10 @@ std::string NeuralAmpModeler::_VolumGetPreCaptureLoadPath(int captureIdx) const
     const std::string rel = volum::custom::PedalStoredPathByLegacy(captureIdx);
     if (rel.empty())
       return {};
-    return volum::content::PathToUtf8(volum::content::GlobalContentStore().ResolveStored(rel));
+    return [&] {
+      const std::lock_guard<std::recursive_mutex> contentStoreLock(volum::content::ContentStoreMutex());
+      return volum::content::PathToUtf8(volum::content::GlobalContentStore().ResolveStored(rel));
+    }();
   }
   const std::string fn = _VolumGetPreCaptureFilename(captureIdx);
   if (fn.empty() || mVolumRigsRoot.empty())
@@ -219,6 +222,7 @@ void NeuralAmpModeler::_VolumShowPreCaptureMenu(int slot, const IRECT& anchorRec
   // (which is always >= 0), so they never render with a false selection dot.
   items.push_back({"CUSTOM", -1, true, volum::PrePedalCaptureGroup::None});
   {
+    const std::lock_guard<std::recursive_mutex> contentStoreLock(volum::content::ContentStoreMutex());
     const auto& peds = volum::content::GlobalContentStore().reg().pedals;
     for (const auto& p : peds)
       items.push_back({p.name, p.legacyIndex, false, volum::PrePedalCaptureGroup::None, PreMenuAction::None, true});
@@ -572,8 +576,11 @@ void NeuralAmpModeler::_VolumSetCustomChannelStepper(int customIdx, bool support
 // the pre-1.3.0 library entry is copied and never drained.
 volum::VoLumAmpSettings& NeuralAmpModeler::_VolumCustomScene(const std::string& ampId)
 {
-  return volum::content::InstanceCustomScene(
-    mVolumCustomScenes, volum::content::GlobalContentStore().reg().legacyCustomScenes, ampId);
+  return [&]() -> volum::VoLumAmpSettings& {
+    const std::lock_guard<std::recursive_mutex> contentStoreLock(volum::content::ContentStoreMutex());
+    return volum::content::InstanceCustomScene(
+      mVolumCustomScenes, volum::content::GlobalContentStore().reg().legacyCustomScenes, ampId);
+  }();
 }
 
 volum::VoLumAmpSettings& NeuralAmpModeler::_VolumActiveScene()
@@ -643,7 +650,10 @@ void NeuralAmpModeler::_VolumSelectIR(int irIdx, bool support, bool interactive)
       return;
     }
   }
-  const auto abs = volum::content::GlobalContentStore().ResolveStored(rel);
+  const auto abs = [&] {
+    const std::lock_guard<std::recursive_mutex> contentStoreLock(volum::content::ContentStoreMutex());
+    return volum::content::GlobalContentStore().ResolveStored(rel);
+  }();
   const std::string absUtf8 = volum::content::PathToUtf8(abs);
   // VoLum: reject unreasonably large IRs before decoding the whole file (the
   // convolver only uses the first ~8192 samples). Interactive guard with a clear
@@ -893,6 +903,8 @@ iplug::sample** NeuralAmpModeler::_VolumApplyIrShaping(iplug::sample** in, const
 void NeuralAmpModeler::_VolumMigrateIrTrims()
 {
   auto& store = volum::content::GlobalContentStore();
+  // One lock spans the migration: it rewrites trims and saves the registry.
+  const std::lock_guard<std::recursive_mutex> contentStoreLock(volum::content::ContentStoreMutex());
   const auto result = volum::content::MigrateIrTrims(store, [](const std::filesystem::path& file, double& l2) {
     std::vector<float> audio;
     double fileSr = 0.0;

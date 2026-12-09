@@ -233,7 +233,8 @@ TEST_CASE("Every drained MIDI recall leaves a [midi] line in volum.log")
   REQUIRE(idle != std::string::npos);
   const auto drain = source.find("mVolumMidiQueue.Drain()", idle);
   REQUIRE(drain != std::string::npos);
-  const std::string body = source.substr(drain, 700);
+  // Wide enough for the store-lock-wrapped ResolveMidiSound ahead of the recall.
+  const std::string body = source.substr(drain, 900);
   const auto recall = body.find("_VolumRecallSound(sound->ampId, sound->presetId)");
   REQUIRE(recall != std::string::npos);
   const auto recalled = body.find(
