@@ -129,8 +129,10 @@ void lv2ConnectPort(LV2_Handle handle, uint32_t port, void* data)
     self->audioOut[1] = static_cast<float*>(data);
   else if (port < 4 + self->controlPorts.size())
     self->controlPorts[port - 4] = static_cast<float*>(data);
-  else
+  else if (port == 4 + self->controlPorts.size())
     self->midiIn = static_cast<const LV2_Atom_Sequence*>(data);
+  // Anything else is a host/port mismatch: leave the slot alone rather than
+  // quietly treating the stranger as the MIDI port.
 }
 
 void lv2Activate(LV2_Handle) {}
@@ -139,8 +141,18 @@ void lv2Run(LV2_Handle handle, uint32_t nframes)
 {
   auto* self = static_cast<Lv2Instance*>(handle);
 
-  if (!self || !self->engine.loaded.processor)
+  if (!self)
     return;
+
+  if (!self->engine.loaded.processor)
+  {
+    // Nothing is loaded yet: hand the host silence instead of leaving its
+    // output buffers holding whatever the last tenant wrote.
+    for (int c = 0; c < 2; ++c)
+      if (self->audioOut[c])
+        std::memset(self->audioOut[c], 0, nframes * sizeof(float));
+    return;
+  }
 
   WrapperEngine& we = self->engine;
   const unsigned int blockFrames = we.eng.blockFrames;

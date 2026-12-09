@@ -186,7 +186,10 @@ clap_process_status clapProcess(const clap_plugin* plugin, const clap_process_t*
 
   if (!process->audio_inputs || !process->audio_outputs || process->audio_inputs_count < 1
       || process->audio_outputs_count < 1 || !process->audio_inputs[0].data32
-      || !process->audio_outputs[0].data32)
+      || !process->audio_outputs[0].data32 || process->audio_inputs[0].channel_count < 2
+      || process->audio_outputs[0].channel_count < 2)
+    // connectAudio indexes channel 1: only run against the stereo buses the
+    // audio-ports extension declares.
     return CLAP_PROCESS_ERROR;
 
   WrapperEngine& we = self->engine;
@@ -347,8 +350,10 @@ bool clapStateLoad(const clap_plugin* plugin, const clap_istream* stream)
     state.bytes.insert(state.bytes.end(), buf, buf + got);
   }
 
+  // Nothing stored (a host resetting) is not an error: the plug-in stays where
+  // its defaults put it - the same rule lv2Restore applies.
   if (state.bytes.empty())
-    return false;
+    return true;
 
   return self->engine.loadState(state.bytes.data(), state.bytes.size());
 }
