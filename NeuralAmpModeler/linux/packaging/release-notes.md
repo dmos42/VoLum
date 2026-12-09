@@ -24,10 +24,77 @@ suite runs 1486 cases with zero tolerated failures (the allowlist is empty for t
 first time). The IR reorder is addressed by stable id, and a moved row stays on
 screen. Details under "The fork gates on Linux CI now" below.
 
+This build adds what a full pass over both repositories (this one and the iPlug 2 fork)
+turned up, none of it audible on a single editor but all of it real with two open or a
+host that pokes at the library: the **content library is now thread-safe** - the registry
+that backs custom amps, IRs, pedals and presets is process-global while each editor runs
+its own UI thread, and the pass found every read and write of it outside the store's lock
+and put one there, plus a preset-routing bug the test suite caught (a save could land in
+the factory amp's bank instead of the focused one). The **LV2 and CLAP wrappers stop
+guessing** what a host hands them (an out-of-range LV2 port used to be taken as the MIDI
+port, an unloaded model left the host's output buffers unwritten, an empty CLAP state was
+refused instead of meaning "stay on defaults"). The **update check can finally see these
+releases**: the published appcast pointed at Windows/macOS assets that were never uploaded
+and carried a version string the plug-in parses strictly as major.minor.patch, so the
+gear badge never fired - it now links the AppImage and reads 1.3.1. And the **iPlug 2 X11
+carriage got its teardown reviewed**: the host's error handler is restored only after the
+last X request, the GLX context and colormap are actually freed, atoms are interned per
+display, and clipboard state is mutex-guarded with the 256 KiB reply cap lifted. Audio
+paths are untouched: the golden DSP hashes are identical to v24's.
+
 Same amp as [v1.3.1-linux.11](https://github.com/dmos42/VoLum/releases/tag/v1.3.1-linux.11) —
 same 249 bundled captures, and the Wayland window and real-time scheduling work this page
 describes below ("The window follows the compositor's resize", "The editor stops starving
 the audio thread") carry over unchanged.
+
+## The content library survives a second editor now
+
+The registry behind the custom library (amps, IRs, pedals, preset banks) is a
+process-global object, and a host with two editors open runs each editor's UI thread
+against it. A full pass over the port found every access to that registry outside the
+store's own lock - 36 call sites reading it bare, plus the whole custom-content API whose
+entry points trusted their callers - and put a lock on all of them: the API's 47 entry
+points hold the store's recursive mutex, its name projections return by value instead of
+refilling a shared static, the PLAY board's assign/clear/insert/swap hold one lock across
+their read-mutate-save-rollback sequence, and the pack export/import, builder save,
+Manage import batch and rig-repair plan each run under one lock so a sibling editor can
+never read a half-applied change. The preset capture/apply hooks are the one thing that
+must not run under the lock (they call back into an editor), and they are documented and
+arranged that way.
+
+The test suite caught one routing bug the pass itself introduced while reworking the
+owner key: the setter wrote a different static than the getter read, so every preset save
+landed in the factory amp's bank. It fails loudly now, with the fix, in the suite.
+
+## The wrappers and the update check get honest
+
+- **LV2**: a port index past the control block used to be taken as the MIDI atom port -
+  a host/port mismatch silently redirected the sequence. Only the index the TTL declares
+  is the MIDI port now. An unloaded model used to leave the host's output buffers holding
+  whatever the last tenant wrote; they get silence now.
+- **CLAP**: `process` only checked that a bus exists before indexing its second channel;
+  the declared stereo bus is required now. An empty state is a reset, not an error - the
+  same rule the LV2 restore always applied.
+- **The update appcast** pointed at `windows-setup.exe` / `macos-installer.dmg` assets
+  this fork never uploads, and stamped the version with the tag's `-linux.N` build
+  suffix, which the plug-in's manifest parser rejects - so the update badge could never
+  fire on any release this fork has cut. It now links the AppImage the packaging job
+  attaches and reads a plain `1.3.1`.
+
+## The iPlug 2 X11 carriage, reviewed
+
+- `CloseWindow` restores the host's X error handler **after** the last X request instead
+  of before the teardown: a destroy racing a host that exits on any X error no longer
+  surfaces through the host's handler.
+- `DestroyNotify` frees the GLX context (X window destruction does not) instead of just
+  dropping the pointer, and the window's colormap is freed with the window.
+- The XEmbed `WINDOW_ACTIVATE` constant matches the spec (1, not 2), the dead selection
+  mask and the always-false `override_redirect` attribute are gone, and atoms are
+  interned per `Display` instead of in function-local statics bound to whichever display
+  happened to open first.
+- Clipboard state has its own mutex, the reply reader walks the property offset by
+  offset so a paste longer than 256 KiB arrives whole, and the cross-thread wait flag is
+  atomic.
 
 ## The test suite gates the branch now
 
