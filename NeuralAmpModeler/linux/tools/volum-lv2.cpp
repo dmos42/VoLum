@@ -29,7 +29,10 @@
 #include "lv2/urid/urid.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
+#include <mutex>
+#include <new>
 #include <vector>
 
 namespace
@@ -45,7 +48,8 @@ constexpr unsigned int kMaxBlockFrames = 512;
 struct Lv2Instance
 {
   WrapperEngine engine;
-  unsigned int sampleRate = 48000;
+  double sampleRate = 48000.0;
+  bool active = false;
 
   // Ports, in the index order the TTL declares.
   float* audioIn[2] = {nullptr, nullptr};
@@ -69,47 +73,72 @@ LV2_URID mapUrid(LV2_URID_Map* map, const char* uri)
 
 LV2_Handle lv2Instantiate(const LV2_Descriptor*, double rate, const char*, const LV2_Feature* const* features)
 {
-  auto* self = new (std::nothrow) Lv2Instance();
-
-  if (!self)
-    return nullptr;
-
-  self->sampleRate = rate > 0 ? static_cast<unsigned int>(rate) : 48000;
-
-  std::string err;
-  const int status = self->engine.open(double(self->sampleRate), kMaxBlockFrames, err);
-
-  if (status != kLoadOk)
+  Lv2Instance* self = nullptr;
+  try
   {
-    fprintf(stderr, "VoLum.lv2 : %s\n", err.c_str());
-    delete self;
-    return nullptr;
-  }
+    self = new (std::nothrow) Lv2Instance();
+    if (!self)
+      return nullptr;
 
-  const size_t paramCount = self->engine.params.size();
-  self->controlPorts.assign(paramCount, nullptr);
-  // Sent-values start at the defaults, not at "never sent": a host that wires
-  // its ports at the plug-in's defaults - they all do - must not trigger 233
-  // parameter changes on the first block, several of which are MIDI messages.
-  self->controlSent.reserve(paramCount);
-
-  for (const WrapperParam& p : self->engine.params)
-    self->controlSent.push_back(float(p.defaultValue));
-
-  for (const LV2_Feature* const* f = features; f && *f; ++f)
-  {
-    if (std::strcmp((*f)->URI, LV2_URID__map) == 0)
+    if (!std::isfinite(rate) || !(rate > 0.0))
     {
-      auto* map = static_cast<LV2_URID_Map*>((*f)->data);
-      self->atomSequence = mapUrid(map, LV2_ATOM__Sequence);
-      self->atomChunk = mapUrid(map, LV2_ATOM__Chunk);
-      self->midiEvent = mapUrid(map, LV2_MIDI__MidiEvent);
-      self->stateProperty = mapUrid(map, kStatePropertyUri.c_str());
-      self->haveUridMap = self->atomSequence && self->midiEvent;
+      delete self;
+      return nullptr;
     }
-  }
+    self->sampleRate = rate;
+    for (const LV2_Feature* const* f = features; f && *f && !self->haveUridMap; ++f)
+    {
+      if (!(*f)->URI || std::strcmp((*f)->URI, LV2_URID__map) != 0)
+        continue;
 
-  return self;
+      auto* map = static_cast<LV2_URID_Map*>((*f)->data);
+      const LV2_URID atomSequence = mapUrid(map, LV2_ATOM__Sequence);
+      const LV2_URID atomChunk = mapUrid(map, LV2_ATOM__Chunk);
+      const LV2_URID midiEvent = mapUrid(map, LV2_MIDI__MidiEvent);
+      const LV2_URID stateProperty = mapUrid(map, kStatePropertyUri.c_str());
+      if (atomSequence && atomChunk && midiEvent && stateProperty)
+      {
+        self->atomSequence = atomSequence;
+        self->atomChunk = atomChunk;
+        self->midiEvent = midiEvent;
+        self->stateProperty = stateProperty;
+        self->haveUridMap = true;
+      }
+    }
+
+    if (!self->haveUridMap)
+    {
+      fprintf(stderr, "VoLum.lv2 : la map URID complete est requise\n");
+      delete self;
+      return nullptr;
+    }
+
+    std::string err;
+    const int status = self->engine.open(self->sampleRate, kMaxBlockFrames, err, false);
+    if (status != kLoadOk)
+    {
+      fprintf(stderr, "VoLum.lv2 : %s\n", err.c_str());
+      delete self;
+      return nullptr;
+    }
+
+    const size_t paramCount = self->engine.params.size();
+    self->controlPorts.assign(paramCount, nullptr);
+    self->controlSent.reserve(paramCount);
+    for (const WrapperParam& p : self->engine.params)
+      self->controlSent.push_back(float(p.defaultValue));
+    return self;
+  }
+  catch (...)
+  {
+    if (self)
+    {
+      self->engine.close();
+      delete self;
+    }
+    fprintf(stderr, "VoLum.lv2 : echec de l'initialisation\n");
+    return nullptr;
+  }
 }
 
 void lv2ConnectPort(LV2_Handle handle, uint32_t port, void* data)
@@ -135,66 +164,123 @@ void lv2ConnectPort(LV2_Handle handle, uint32_t port, void* data)
   // quietly treating the stranger as the MIDI port.
 }
 
-void lv2Activate(LV2_Handle) {}
+void lv2Activate(LV2_Handle handle)
+{
+  auto* self = static_cast<Lv2Instance*>(handle);
+  if (!self || self->active)
+    return;
+
+  if (!startProcessing(self->engine.loaded, self->sampleRate, kMaxBlockFrames, true))
+  {
+    fprintf(stderr, "VoLum.lv2 : activation refusee par le module VST3\n");
+    return;
+  }
+  try
+  {
+    self->engine.eng.setup(self->engine.loaded, kMaxBlockFrames);
+    self->active = true;
+  }
+  catch (...)
+  {
+    stopProcessing(self->engine.loaded);
+    fprintf(stderr, "VoLum.lv2 : allocation du bloc audio impossible\n");
+  }
+}
+
+void lv2ClearOutputs(Lv2Instance& self, uint32_t nframes, uint32_t offset = 0)
+{
+  for (int c = 0; c < 2; ++c)
+    if (self.audioOut[c])
+      std::memset(self.audioOut[c] + offset, 0, size_t(nframes) * sizeof(float));
+}
 
 void lv2Run(LV2_Handle handle, uint32_t nframes)
 {
   auto* self = static_cast<Lv2Instance*>(handle);
-
   if (!self)
     return;
 
-  if (!self->engine.loaded.processor)
+  try
   {
-    // Nothing is loaded yet: hand the host silence instead of leaving its
-    // output buffers holding whatever the last tenant wrote.
-    for (int c = 0; c < 2; ++c)
-      if (self->audioOut[c])
-        std::memset(self->audioOut[c], 0, nframes * sizeof(float));
-    return;
-  }
-
-  WrapperEngine& we = self->engine;
-  const unsigned int blockFrames = we.eng.blockFrames;
-
-  // The atom port is walked once per chunk, so an event lands in the chunk that
-  // carries its offset - the same stamping rule the ALSA drain keeps.
-  for (unsigned int offset = 0; offset < nframes; offset += blockFrames)
-  {
-    const unsigned int frames = std::min(blockFrames, nframes - offset);
-    we.connectAudio(self->audioIn, self->audioOut, offset);
-
-    for (size_t p = 0; p < we.params.size(); ++p)
+    if (!self->active || !self->engine.loaded.processor || !self->audioIn[0] || !self->audioIn[1]
+        || !self->audioOut[0] || !self->audioOut[1])
     {
-      const float value = self->controlPorts[p] ? *self->controlPorts[p] : 0.f;
-
-      if (self->controlSent[p] != value)
-      {
-        we.queueParamChange(we.params[p].id, value, 0);
-        self->controlSent[p] = value;
-      }
+      lv2ClearOutputs(*self, nframes);
+      return;
     }
 
-    if (self->haveUridMap && self->midiIn)
+    WrapperEngine& we = self->engine;
+    const unsigned int blockFrames = we.eng.blockFrames;
+    if (blockFrames == 0)
     {
-      LV2_ATOM_SEQUENCE_FOREACH(self->midiIn, ev)
-      {
-        if (ev->time.frames < offset || ev->time.frames >= offset + frames)
-          continue;
+      lv2ClearOutputs(*self, nframes);
+      return;
+    }
 
-        if (ev->body.type == self->midiEvent && ev->body.size >= 1 && ev->body.size <= 4)
+    for (unsigned int offset = 0; offset < nframes; offset += blockFrames)
+    {
+      const unsigned int frames = std::min(blockFrames, nframes - offset);
+      we.connectAudio(self->audioIn, self->audioOut, offset);
+
+      for (size_t p = 0; p < we.params.size(); ++p)
+      {
+        const float value = self->controlPorts[p] ? *self->controlPorts[p] : float(we.params[p].defaultValue);
+        if (!std::isfinite(value))
+          continue;
+        const float normalized = std::clamp(value, 0.f, 1.f);
+
+        if (self->controlSent[p] != normalized)
         {
-          const auto* bytes = static_cast<const uint8_t*>(LV2_ATOM_BODY_CONST(&ev->body));
-          we.eng.queueMidi(bytes, ev->body.size, int(ev->time.frames - offset));
+          we.queueParamChange(we.params[p].id, normalized, 0);
+          self->controlSent[p] = normalized;
         }
       }
-    }
 
-    we.process(frames);
+      if (self->haveUridMap && self->midiIn && self->midiIn->atom.type == self->atomSequence
+          && self->midiIn->atom.size >= sizeof(LV2_Atom_Sequence_Body))
+      {
+        const auto* sequenceBytes = reinterpret_cast<const uint8_t*>(&self->midiIn->body);
+        const size_t sequenceSize = self->midiIn->atom.size;
+        size_t cursor = 0;
+        while (cursor < sequenceSize)
+        {
+          if (sequenceSize - cursor < sizeof(LV2_Atom_Event))
+            break;
+          const auto* ev = reinterpret_cast<const LV2_Atom_Event*>(sequenceBytes + cursor);
+          const uint64_t paddedBody = (uint64_t(ev->body.size) + 7u) & ~uint64_t(7u);
+          const uint64_t eventSize = uint64_t(sizeof(LV2_Atom_Event)) + paddedBody;
+          if (eventSize > sequenceSize - cursor)
+            break;
+
+          if (ev->time.frames >= offset && ev->time.frames < offset + frames && ev->body.type == self->midiEvent
+              && ev->body.size >= 1 && ev->body.size <= 4)
+          {
+            const auto* bytes = static_cast<const uint8_t*>(LV2_ATOM_BODY_CONST(&ev->body));
+            we.eng.queueMidi(bytes, ev->body.size, int(ev->time.frames - offset));
+          }
+          cursor += size_t(eventSize);
+        }
+      }
+
+      if (!we.process(frames))
+        lv2ClearOutputs(*self, frames, offset);
+    }
+  }
+  catch (...)
+  {
+    lv2ClearOutputs(*self, nframes);
   }
 }
 
-void lv2Deactivate(LV2_Handle) {}
+void lv2Deactivate(LV2_Handle handle)
+{
+  auto* self = static_cast<Lv2Instance*>(handle);
+  if (!self || !self->active)
+    return;
+  self->active = false;
+  if (!stopProcessing(self->engine.loaded))
+    fprintf(stderr, "VoLum.lv2 : erreur pendant la desactivation\n");
+}
 
 // MARK: the state (issue #15)
 
@@ -211,14 +297,19 @@ LV2_State_Status lv2Save(LV2_Handle handle, LV2_State_Store_Function store, LV2_
   if (!self || !store || !self->stateProperty || !self->atomChunk)
     return LV2_STATE_ERR_UNKNOWN;
 
-  std::vector<uint8_t> state;
+  try
+  {
+    std::vector<uint8_t> state;
 
-  if (!self->engine.saveState(state))
+    if (!self->engine.saveState(state) || state.empty())
+      return LV2_STATE_ERR_UNKNOWN;
+
+    return store(h, self->stateProperty, state.data(), state.size(), self->atomChunk, LV2_STATE_IS_POD);
+  }
+  catch (...)
+  {
     return LV2_STATE_ERR_UNKNOWN;
-
-  store(h, self->stateProperty, state.data(), state.size(), self->atomChunk,
-        LV2_STATE_IS_POD | LV2_STATE_IS_PORTABLE);
-  return LV2_STATE_SUCCESS;
+  }
 }
 
 /** Nothing stored (a host resetting with an empty map) is not an error: the
@@ -244,7 +335,14 @@ LV2_State_Status lv2Restore(LV2_Handle handle, LV2_State_Retrieve_Function retri
   if (type != self->atomChunk)
     return LV2_STATE_ERR_BAD_TYPE;
 
-  return self->engine.loadState(value, size) ? LV2_STATE_SUCCESS : LV2_STATE_ERR_UNKNOWN;
+  try
+  {
+    return self->engine.loadState(value, size) ? LV2_STATE_SUCCESS : LV2_STATE_ERR_UNKNOWN;
+  }
+  catch (...)
+  {
+    return LV2_STATE_ERR_UNKNOWN;
+  }
 }
 
 LV2_State_Interface gLv2StateInterface = {lv2Save, lv2Restore};
@@ -286,18 +384,23 @@ const LV2_Descriptor* lv2_descriptor(uint32_t index)
   if (index != 0)
     return nullptr;
 
-  // Filled once, on the first call: the parameter surface belongs to an
-  // instance, but the port list only needs its size.
-  if (!gDescriptor.URI)
+  static std::once_flag once;
+  try
   {
-    gDescriptor.URI = kPluginUri;
-    gDescriptor.instantiate = lv2Instantiate;
-    gDescriptor.connect_port = lv2ConnectPort;
-    gDescriptor.activate = lv2Activate;
-    gDescriptor.run = lv2Run;
-    gDescriptor.deactivate = lv2Deactivate;
-    gDescriptor.cleanup = lv2Cleanup;
-    gDescriptor.extension_data = lv2ExtensionData;
+    std::call_once(once, []() {
+      gDescriptor.URI = kPluginUri;
+      gDescriptor.instantiate = lv2Instantiate;
+      gDescriptor.connect_port = lv2ConnectPort;
+      gDescriptor.activate = lv2Activate;
+      gDescriptor.run = lv2Run;
+      gDescriptor.deactivate = lv2Deactivate;
+      gDescriptor.cleanup = lv2Cleanup;
+      gDescriptor.extension_data = lv2ExtensionData;
+    });
+  }
+  catch (...)
+  {
+    return nullptr;
   }
 
   return &gDescriptor;
