@@ -91,7 +91,7 @@ inline std::string PathToUtf8(const std::filesystem::path& path)
 // meant VoLum could delete a file that was never its to touch.
 inline bool IsSafeStoredRelPath(const std::string& relPath)
 {
-  if (relPath.empty())
+  if (relPath.empty() || relPath.find('\0') != std::string::npos)
     return false;
 
   const auto path = PathFromUtf8(relPath);
@@ -724,12 +724,13 @@ inline std::string MintRawId(const char* prefix)
 {
   static thread_local std::mt19937_64 rng{std::random_device{}()};
   std::uniform_int_distribution<uint64_t> dist;
-  const uint64_t v = dist(rng);
+  const uint64_t values[2] = {dist(rng), dist(rng)};
   static const char* kHex = "0123456789abcdef";
   std::string s = prefix;
   s += '_';
-  for (int i = 0; i < 8; ++i)
-    s += kHex[(v >> (i * 4)) & 0xF];
+  for (const uint64_t value : values)
+    for (int i = 0; i < 16; ++i)
+      s += kHex[(value >> (i * 4)) & 0xF];
   return s;
 }
 
@@ -1173,7 +1174,7 @@ inline bool SameContentItem(const custom::CustomAmp& a, const custom::CustomAmp&
 inline bool SameContentItem(const IRItem& a, const IRItem& b)
 {
   return a.id == b.id && a.name == b.name && a.file == b.file && a.trimDb == b.trimDb && a.lowCutHz == b.lowCutHz
-         && a.highCutHz == b.highCutHz;
+         && a.highCutHz == b.highCutHz && a.trimCalibrated == b.trimCalibrated;
 }
 
 inline bool SameContentItem(const PedalItem& a, const PedalItem& b)
@@ -1213,7 +1214,7 @@ void MergeContentVector(std::vector<T>& target, const std::vector<T>& baseline, 
   for (const auto& was : baseline)
   {
     if (findConstById(current, was.id) != nullptr)
-      continue; // still ours; not a removal
+      continue;
     target.erase(
       std::remove_if(target.begin(), target.end(), [&was](const T& e) { return e.id == was.id; }), target.end());
   }
@@ -1222,12 +1223,33 @@ void MergeContentVector(std::vector<T>& target, const std::vector<T>& baseline, 
   {
     const T* was = findConstById(baseline, mine.id);
     if (was != nullptr && SameContentItem(*was, mine))
-      continue; // we did not touch it: whatever disk says stands
+      continue;
     if (T* existing = findById(target, mine.id))
       *existing = mine;
     else
       target.push_back(mine);
   }
+
+  std::vector<std::string> baselineOrder;
+  std::vector<std::string> currentOrder;
+  for (const auto& item : baseline)
+    if (findConstById(current, item.id))
+      baselineOrder.push_back(item.id);
+  for (const auto& item : current)
+    if (findConstById(baseline, item.id))
+      currentOrder.push_back(item.id);
+  if (baselineOrder == currentOrder)
+    return;
+
+  std::vector<T> reordered;
+  reordered.reserve(target.size());
+  for (const auto& item : current)
+    if (const T* existing = findConstById(target, item.id))
+      reordered.push_back(*existing);
+  for (const auto& item : target)
+    if (!findConstById(current, item.id))
+      reordered.push_back(item);
+  target = std::move(reordered);
 }
 
 inline void MergeContentPresetBanks(std::map<std::string, std::vector<Preset>>& target,
@@ -1534,31 +1556,57 @@ public:
   // on. See IsSafeStoredRelPath.
   std::filesystem::path ResolveStored(const std::string& relPath) const
   {
-    if (!IsSafeStoredRelPath(relPath))
+    if (mBase.empty() || !IsSafeStoredRelPath(relPath))
       return {};
-    return mBase / PathFromUtf8(relPath);
+    std::error_code ec;
+    const auto absoluteBase = std::filesystem::absolute(mBase, ec);
+    if (ec)
+      return {};
+    const auto base = std::filesystem::weakly_canonical(absoluteBase, ec);
+    if (ec)
+      return {};
+    const auto resolved = std::filesystem::weakly_canonical(base / PathFromUtf8(relPath), ec);
+    if (ec)
+      return {};
+    const bool exists = std::filesystem::exists(resolved, ec);
+    if (ec || (exists && !std::filesystem::is_regular_file(resolved, ec)) || ec)
+      return {};
+    auto basePart = base.begin();
+    auto resolvedPart = resolved.begin();
+    for (; basePart != base.end(); ++basePart, ++resolvedPart)
+    {
+      if (resolvedPart == resolved.end() || *basePart != *resolvedPart)
+        return {};
+    }
+    return resolved;
   }
 
-  // Load the registry unless this process already has one in memory.
-  //
-  // Every plugin instance's constructor reaches the process-global store, and the
-  // second one calling Load() re-read the file over a live sibling's catalog: an
-  // import or a preset saved but not yet flushed simply disappeared, and the next
-  // Save() persisted the version without it. A catalog already in memory is at
-  // least as new as the file, so the second constructor has nothing to gain by
-  // reading it again.
-  //
-  // Tests and the base-dir switch still call Load() directly when re-reading is
-  // the point.
+  // Refresh a clean store from disk under the registry lock. Unflushed changes
+  // and pending deletes veto the read so a sibling instance cannot erase live
+  // work. Unlike Load(), an unreadable file is left in place and flagged; Save()
+  // then refuses to overwrite it. Tests and base-dir switches call Load() when
+  // recovery or an explicit reread is the point.
   bool EnsureLoaded()
   {
     std::lock_guard<std::recursive_mutex> guard(ContentStoreMutex());
-    // Unflushed changes are the reason this method exists, so they veto the read
-    // on their own - not merely as a side effect of some earlier Load() having
-    // set the flag.
-    if (mLoaded || HasUnflushedChanges())
+    if (mBase.empty())
       return true;
-    return Load();
+    if (HasUnflushedChanges() || !mPendingFileDeletes.empty())
+      return !mRegistryUnreadable;
+    RegistryFileLock lock;
+    if (!lock.Acquire(LockPath()))
+      return false;
+    const DiskRegistry disk = ReadRegistryFromDisk();
+    if (!disk.readable)
+    {
+      mRegistryUnreadable = true;
+      return false;
+    }
+    mReg = disk.reg;
+    mBaseline = disk.reg;
+    mLoaded = true;
+    mRegistryUnreadable = false;
+    return true;
   }
 
   bool IsLoaded() const
@@ -1594,7 +1642,15 @@ public:
     mPendingFileDeletes.clear();
     const auto path = RegistryPath();
     std::error_code ec;
-    if (mBase.empty() || !std::filesystem::exists(path, ec))
+    if (mBase.empty())
+      return true;
+    const bool exists = std::filesystem::exists(path, ec);
+    if (ec)
+    {
+      mRegistryUnreadable = true;
+      return false;
+    }
+    if (!exists)
       return true;
 
     // Something exists at the library's path that is not a file: a directory, a
@@ -1657,16 +1713,18 @@ public:
     return mRegistryUnreadable;
   }
 
-  // Set whenever a Save() did not reach the disk, cleared by the next one that
-  // does. Most mutators are void and cannot report a failure of their own, so
-  // callers that want to tell the user consult this after the operation. Taking
-  // it clears it, because a banner should be shown once.
   bool TakeWriteFailure()
   {
     std::lock_guard<std::recursive_mutex> guard(ContentStoreMutex());
     const bool failed = mLastWriteFailed;
     mLastWriteFailed = false;
     return failed;
+  }
+
+  bool LastWriteCommitted() const
+  {
+    std::lock_guard<std::recursive_mutex> guard(ContentStoreMutex());
+    return mLastWriteCommitted;
   }
 
   // Locked read-modify-write. Under one cross-process lock: re-read the file,
@@ -1679,12 +1737,15 @@ public:
   bool Save()
   {
     std::lock_guard<std::recursive_mutex> guard(ContentStoreMutex());
+    mLastWriteCommitted = false;
     if (mBase.empty())
     {
       // Intentionally in-memory (unit tests / unconfigured store). Nothing can be
       // merged, but the baseline still has to advance or every later Save would
       // replay the whole session as a change set.
       mBaseline = mReg;
+      mLastWriteCommitted = true;
+      mLastWriteFailed = false;
       return true;
     }
     if (mRegistryUnreadable)
@@ -1704,7 +1765,14 @@ public:
     if (mPendingFileDeletes.empty() && RegistryToJson(mReg) == RegistryToJson(mBaseline))
     {
       std::error_code existsEc;
-      if (std::filesystem::exists(RegistryPath(), existsEc))
+      const bool registryExists = std::filesystem::exists(RegistryPath(), existsEc);
+      if (existsEc)
+      {
+        mRegistryUnreadable = true;
+        mLastWriteFailed = true;
+        return false;
+      }
+      if (registryExists)
       {
         RegistryFileLock skipLock;
         if (!skipLock.Acquire(LockPath()))
@@ -1729,6 +1797,12 @@ public:
             return false;
           }
         }
+        mReg = disk.reg;
+        mBaseline = disk.reg;
+        mLoaded = true;
+        mRegistryUnreadable = false;
+        mLastWriteCommitted = true;
+        mLastWriteFailed = false;
         return true;
       }
       // Missing registry: fall through and write the empty (or baseline-equal) file.
@@ -1761,9 +1835,12 @@ public:
   bool SaveWithHeldLock(const RegistryFileLock& lock)
   {
     std::lock_guard<std::recursive_mutex> guard(ContentStoreMutex());
+    mLastWriteCommitted = false;
     if (mBase.empty())
     {
       mBaseline = mReg;
+      mLastWriteCommitted = true;
+      mLastWriteFailed = false;
       return true;
     }
     if (!lock.Held() || mRegistryUnreadable)
@@ -1825,8 +1902,11 @@ public:
       mReg.hasMidiSoundMap = true;
       if (MergeAndWrite(disk))
         return true;
-      mReg.midiSoundMap = before;
-      mReg.hasMidiSoundMap = false;
+      if (!mLastWriteCommitted)
+      {
+        mReg.midiSoundMap = before;
+        mReg.hasMidiSoundMap = false;
+      }
       return false;
     }
 
@@ -1842,6 +1922,7 @@ public:
       BackupBeforeMigration("1.2.1"); // the trim migration's snapshot must be the untouched file
     raw["midiSoundMap"] = MidiSoundMapToJson(filled);
     std::error_code writeEc;
+    mLastWriteCommitted = false;
     if (!WriteJsonAtomically(RegistryPath(), raw, writeEc))
     {
       mLastWriteFailed = true;
@@ -1851,6 +1932,7 @@ public:
     mReg.hasMidiSoundMap = true;
     mBaseline.midiSoundMap = filled;
     mBaseline.hasMidiSoundMap = true;
+    mLastWriteCommitted = true;
     return true;
   }
 
@@ -1865,12 +1947,16 @@ public:
       return false;
     std::error_code ec;
     const auto src = RegistryPath();
-    if (!std::filesystem::exists(src, ec))
+    const bool sourceExists = std::filesystem::exists(src, ec);
+    if (ec || !sourceExists)
       return false;
     const auto dst = MigrationBackupPath(tag);
-    if (std::filesystem::exists(dst, ec))
+    const bool destinationExists = std::filesystem::exists(dst, ec);
+    if (ec)
+      return false;
+    if (destinationExists)
       return true; // already snapshotted on an earlier attempt; never overwrite
-    std::filesystem::copy_file(src, dst, std::filesystem::copy_options::overwrite_existing, ec);
+    std::filesystem::copy_file(src, dst, std::filesystem::copy_options::none, ec);
     return !ec;
   }
 
@@ -1881,18 +1967,19 @@ public:
     std::error_code ec;
     if (mBase.empty() || src.empty() || !std::filesystem::exists(src, ec))
       return {};
-    const auto dstDir = mBase / subDir;
-    std::filesystem::create_directories(dstDir, ec);
-    if (ec)
-      return {};
-
     const std::string leaf = StoredLeafName(PathToUtf8(src.filename()));
     const std::string stored = idPrefix + "__" + leaf;
-    const auto dst = dstDir / PathFromUtf8(stored);
-    std::filesystem::copy_file(src, dst, std::filesystem::copy_options::overwrite_existing, ec);
+    const std::string rel = subDir + "/" + stored;
+    const auto dst = ResolveStored(rel);
+    if (dst.empty())
+      return {};
+    std::filesystem::create_directories(dst.parent_path(), ec);
     if (ec)
       return {};
-    return subDir + "/" + stored;
+    std::filesystem::copy_file(src, dst, std::filesystem::copy_options::none, ec);
+    if (ec)
+      return {};
+    return rel;
   }
 
   // Delete a file a transaction copied in but never committed to the registry.
@@ -1901,13 +1988,16 @@ public:
   //
   // Payloads the committed registry *does* reference are a different problem and
   // go through QueueStoredFileDelete instead.
-  void RemoveStoredFile(const std::string& relPath)
+  bool RemoveStoredFile(const std::string& relPath)
   {
+    if (relPath.empty())
+      return true;
     const auto resolved = ResolveStored(relPath);
     if (resolved.empty())
-      return;
+      return false;
     std::error_code ec;
     std::filesystem::remove(resolved, ec);
+    return !ec;
   }
 
   // Queue a payload the committed registry still references. It is deleted by the
@@ -2077,7 +2167,12 @@ private:
   DiskRegistry ReadRegistryFromDisk() const
   {
     std::error_code ec;
-    if (mBase.empty() || !std::filesystem::exists(RegistryPath(), ec))
+    if (mBase.empty())
+      return DiskRegistry{};
+    const bool exists = std::filesystem::exists(RegistryPath(), ec);
+    if (ec)
+      return DiskRegistry{Registry{}, false};
+    if (!exists)
       return DiskRegistry{};
     nlohmann::json j;
     if (!ReadRegistryJson(j))
@@ -2110,6 +2205,7 @@ private:
   // Save()'s merged write, with the cross-process lock already held by the caller.
   bool MergeAndWrite(const DiskRegistry& disk)
   {
+    mLastWriteCommitted = false;
     if (!disk.readable)
     {
       // Same verdict Load() reaches, for a file that went bad after Load() read
@@ -2133,10 +2229,8 @@ private:
     merged.hasMidiSoundMap = true; // RegistryToJson always writes the key
     mReg = std::move(merged);
     mBaseline = mReg;
-    mLastWriteFailed = false;
-    // A merged write read the file as part of doing it, so memory now matches
-    // disk and a later EnsureLoaded() has nothing to fetch.
     mLoaded = true;
+    mLastWriteCommitted = true;
 
     // Payload files are destroyed only once the registry that no longer mentions
     // them is durable. Doing it the other way round meant a failed registry write
@@ -2144,8 +2238,9 @@ private:
     // item came back on restart and could never load again. If this write fails
     // the deletions stay pending, and both the entry and its file survive - which
     // is the state the on-disk registry still describes.
-    FlushPendingFileDeletes();
-    return true;
+    const bool deletesCompleted = FlushPendingFileDeletes();
+    mLastWriteFailed = !deletesCompleted;
+    return deletesCompleted;
   }
 
   static bool SameMidiMap(const std::map<int, MidiSoundAssignment>& a, const std::map<int, MidiSoundAssignment>& b)
@@ -2173,56 +2268,76 @@ private:
   // the way the filesystem does.
   static bool SameStoredPath(const std::string& a, const std::string& b)
   {
-    if (a.size() != b.size())
+    if (a.empty() || b.empty() || a.find('\0') != std::string::npos || b.find('\0') != std::string::npos)
       return false;
-    for (std::size_t i = 0; i < a.size(); ++i)
-    {
-      const unsigned char ca = static_cast<unsigned char>(a[i]);
-      const unsigned char cb = static_cast<unsigned char>(b[i]);
-      const bool sepA = ca == '/' || ca == '\\';
-      const bool sepB = cb == '/' || cb == '\\';
-      if (sepA || sepB)
+    const auto normalize = [](const std::string& value) {
+      std::string out;
+      out.reserve(value.size());
+      for (const unsigned char c : value)
       {
-        if (!(sepA && sepB))
-          return false;
-        continue;
+        if (c == '/' || c == '\\')
+        {
+          if (out.empty() || out.back() != '/')
+            out += '/';
+        }
+        else
+          out += static_cast<char>(std::tolower(c));
       }
-      if (std::tolower(ca) != std::tolower(cb))
-        return false;
-    }
-    return true;
+      return out;
+    };
+    return normalize(a) == normalize(b);
   }
 
   bool RegistryReferences(const std::string& relPath) const
   {
     if (relPath.empty())
       return false;
+    const auto sameFile = [this, &relPath](const std::string& candidate) {
+      if (SameStoredPath(candidate, relPath))
+        return true;
+      const auto a = ResolveStored(candidate);
+      const auto b = ResolveStored(relPath);
+      if (a.empty() || b.empty())
+        return false;
+      if (a == b)
+        return true;
+      std::error_code ec;
+      return std::filesystem::equivalent(a, b, ec) && !ec;
+    };
     for (const auto& ir : mReg.irs)
-      if (SameStoredPath(ir.file, relPath))
+      if (sameFile(ir.file))
         return true;
     for (const auto& p : mReg.pedals)
-      if (SameStoredPath(p.file, relPath))
+      if (sameFile(p.file))
         return true;
     for (const auto& amp : mReg.amps)
       for (const auto& f : amp.files)
-        if (SameStoredPath(f.storedPath, relPath))
+        if (sameFile(f.storedPath))
           return true;
     return false;
   }
 
-  void FlushPendingFileDeletes()
+  bool FlushPendingFileDeletes()
   {
+    bool completed = true;
+    std::vector<std::string> remaining;
     for (const auto& relPath : mPendingFileDeletes)
     {
       if (RegistryReferences(relPath))
-        continue; // the registry we just wrote still names it
+        continue;
       const auto resolved = ResolveStored(relPath);
       if (resolved.empty())
-        continue; // outside the content directory; not ours to delete
+        continue;
       std::error_code ec;
       std::filesystem::remove(resolved, ec);
+      if (ec)
+      {
+        completed = false;
+        remaining.push_back(relPath);
+      }
     }
-    mPendingFileDeletes.clear();
+    mPendingFileDeletes = std::move(remaining);
+    return completed;
   }
 
   // Move `from` to `to`. A failed copy does not delete `from`: the previous
@@ -2284,6 +2399,7 @@ private:
   bool mLoaded = false;
   bool mRegistryUnreadable = false;
   bool mLastWriteFailed = false;
+  bool mLastWriteCommitted = false;
   std::string mCorruptRecoveryNotice;
   std::vector<std::string> mPendingFileDeletes;
 };

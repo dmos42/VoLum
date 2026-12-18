@@ -607,6 +607,7 @@ private:
   void ResetTransient()
   {
     mPopupOpen = false;
+    mPopupIrId.clear();
     mTextTarget = TextTarget::None;
     mError.clear();
     mSelectMode = false;
@@ -619,11 +620,29 @@ private:
     // same claim its rename and delete make. Without one this panel can show another
     // instance's presets, and then rename or delete the row the user clicked in it.
     ClaimPresetOpsIfNeeded();
+    std::lock_guard<std::recursive_mutex> contentStoreLock(volum::content::ContentStoreMutex());
+    mItems.clear();
+    mItemIds.clear();
     switch (mManageKind)
     {
-      case ManageKind::IR: mItems = volum::custom::MockIRLibrary(); break;
-      case ManageKind::Pedals: mItems = volum::custom::MockCustomPedals(); break;
-      default: mItems = volum::custom::PresetsForOwner(PresetOwnerKey()); break;
+      case ManageKind::IR:
+        mItems = volum::custom::MockIRLibrary();
+        for (int i = 0; i < (int)mItems.size(); ++i)
+          mItemIds.push_back(volum::custom::IRIdAt(i));
+        break;
+      case ManageKind::Pedals:
+        mItems = volum::custom::MockCustomPedals();
+        for (int i = 0; i < (int)mItems.size(); ++i)
+          mItemIds.push_back(volum::custom::PedalIdAt(i));
+        break;
+      default:
+      {
+        const std::string owner = PresetOwnerKey();
+        mItems = volum::custom::PresetsForOwner(owner);
+        for (int i = 0; i < (int)mItems.size(); ++i)
+          mItemIds.push_back(volum::custom::PresetIdAtForOwner(owner, i));
+        break;
+      }
     }
     if (mSel >= (int)mItems.size())
       mSel = mItems.empty() ? -1 : (int)mItems.size() - 1;
@@ -679,12 +698,7 @@ private:
   // that position - deleting or overwriting an item the prompt never mentioned.
   std::string RowIdAt(int idx) const
   {
-    switch (mManageKind)
-    {
-      case ManageKind::IR: return volum::custom::IRIdAt(idx);
-      case ManageKind::Pedals: return volum::custom::PedalIdAt(idx);
-      default: return volum::custom::PresetIdAtForOwner(PresetOwnerKey(), idx);
-    }
+    return idx >= 0 && idx < (int)mItemIds.size() ? mItemIds[(size_t)idx] : std::string();
   }
 
   int RowIndexById(const std::string& id) const
@@ -703,9 +717,12 @@ private:
   // then lost the whole session's library work at exit with nothing said. Say it.
   void ReportLibraryWriteFailure()
   {
+    std::lock_guard<std::recursive_mutex> contentStoreLock(volum::content::ContentStoreMutex());
     if (!volum::custom::Store().TakeWriteFailure())
       return;
-    mError = "Your library could not be saved - this change will be lost.";
+    mError = volum::custom::Store().LastWriteCommitted()
+               ? "The catalog was saved, but some obsolete files could not be removed. VoLum will retry the cleanup."
+               : "Your library could not be saved - this change will be lost.";
   }
 
   // The owner key of the preset bank this overlay acts on, re-asked every time so
@@ -1468,8 +1485,11 @@ private:
   {
     if (mManageKind != ManageKind::IR || irIdx < 0 || irIdx >= (int)mItems.size())
       return;
+    const std::string id = RowIdAt(irIdx);
+    if (id.empty())
+      return;
     mPopupKind = PopupKind::IrSettings;
-    mPopupIrIdx = irIdx;
+    mPopupIrId = id;
     const float w = kIrPopupW, h = kIrPopupH;
     const IRECT panel = PanelRect();
     float left = anchor.R - w; // hang left from the gear so it stays on-panel
@@ -1537,18 +1557,34 @@ private:
     SetDirty(false);
   }
 
+  bool CurrentPopupIrShaping(volum::custom::IRShaping& out) const
+  {
+    std::lock_guard<std::recursive_mutex> contentStoreLock(volum::content::ContentStoreMutex());
+    if (mPopupIrId.empty() || volum::custom::IRIndexById(mPopupIrId) < 0)
+      return false;
+    out = volum::custom::IRShapingById(mPopupIrId);
+    return true;
+  }
+
+  void CloseMissingIrPopup()
+  {
+    mPopupOpen = false;
+    mPopupIrId.clear();
+    mTextTarget = TextTarget::None;
+    SetDirty(false);
+  }
+
   // One +/- click on the IR editor: step the value, persist, and re-push live so the
   // audible level/tone change is immediate. The popover stays open for further tweaks.
   void HandleIrSettingsPopup(int act, const IRECT& rect)
   {
     using namespace volum::custom;
-    if (mPopupIrIdx < 0 || mPopupIrIdx >= (int)mItems.size())
+    IRShaping s;
+    if (!CurrentPopupIrShaping(s))
     {
-      mPopupOpen = false;
-      SetDirty(false);
+      CloseMissingIrPopup();
       return;
     }
-    IRShaping s = IRShapingAt(mPopupIrIdx);
     switch (act)
     {
       // Prefilled with the formatted value on purpose: it doubles as a hint that
@@ -1564,7 +1600,11 @@ private:
       case kIrCfgHighUp: s.highCutHz = volum::content::StepIrHighCutHz(s.highCutHz, +1); break;
       default: return; // click on the panel chrome: keep it open
     }
-    SetIRShaping(mPopupIrIdx, s.trimDb, s.lowCutHz, s.highCutHz);
+    if (!SetIRShapingById(mPopupIrId, s.trimDb, s.lowCutHz, s.highCutHz))
+    {
+      CloseMissingIrPopup();
+      return;
+    }
     ReportLibraryWriteFailure();
     NotifyChanged(); // plugin migrates/re-pushes shaping to the live IR lanes
     SetDirty(false);
@@ -1578,12 +1618,12 @@ private:
     using namespace volum::custom;
     const TextTarget target = mTextTarget;
     mTextTarget = TextTarget::None;
-    if (mPopupIrIdx < 0 || mPopupIrIdx >= (int)mItems.size())
+    IRShaping s;
+    if (!CurrentPopupIrShaping(s))
     {
-      SetDirty(false);
+      CloseMissingIrPopup();
       return;
     }
-    IRShaping s = IRShapingAt(mPopupIrIdx);
     switch (target)
     {
       case TextTarget::IrTrim: s.trimDb = volum::content::ApplyTypedIrTrimDb(text, s.trimDb); break;
@@ -1591,7 +1631,11 @@ private:
       case TextTarget::IrHighCut: s.highCutHz = volum::content::ApplyTypedIrHighCutHz(text, s.highCutHz); break;
       default: SetDirty(false); return;
     }
-    SetIRShaping(mPopupIrIdx, s.trimDb, s.lowCutHz, s.highCutHz);
+    if (!SetIRShapingById(mPopupIrId, s.trimDb, s.lowCutHz, s.highCutHz))
+    {
+      CloseMissingIrPopup();
+      return;
+    }
     ReportLibraryWriteFailure();
     NotifyChanged();
     SetDirty(false);
@@ -1680,7 +1724,12 @@ private:
     using namespace volum::custom;
     g.FillRoundRect(VoLumColors::HERO_BG, mPopupRect, 4.f);
     g.DrawRoundRect(VoLumColors::TEAL_DIM, mPopupRect, 4.f, nullptr, 1.5f);
-    const IRShaping s = IRShapingAt(mPopupIrIdx);
+    IRShaping s;
+    if (!CurrentPopupIrShaping(s))
+    {
+      CloseMissingIrPopup();
+      return;
+    }
     const IRECT inner = mPopupRect.GetPadded(-kIrPopupPad);
     const IRECT title(inner.L, inner.T, inner.R, inner.T + kIrPopupTitleH);
     g.DrawText(IText(12.f, VoLumColors::GOLD, "Josefin-Bold", EAlign::Near, EVAlign::Middle), "IR SHAPING", title);
@@ -2418,6 +2467,7 @@ private:
   int mAmpIdx = 0;
   std::string mAmpName;
   std::vector<std::string> mItems;
+  std::vector<std::string> mItemIds;
   int mSel = -1;
   // IR multi-select: mode flag plus the checked rows' ids. Selection is remembered
   // by id (never row) for the same reason delete confirms are - the list is
@@ -2437,7 +2487,7 @@ private:
   bool mPopupOpen = false;
   PopupKind mPopupKind = PopupKind::Speaker;
   int mPopupFileIdx = -1;
-  int mPopupIrIdx = -1; // IR library index for PopupKind::IrSettings
+  std::string mPopupIrId;
   IRECT mPopupRect;
   std::vector<std::string> mPopupItems;
   std::vector<std::pair<IRECT, int>> mPopupHotspots;

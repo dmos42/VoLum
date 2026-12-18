@@ -191,13 +191,14 @@ inline int AddCustomAmp(const CustomAmp& amp)
   a.art = ((a.art % kNumCustomArts) + kNumCustomArts) % kNumCustomArts;
   if (a.id.empty())
     a.id = content::MintId(reg, "amp");
+  const std::string id = a.id;
   reg.amps.push_back(std::move(a));
-  if (!Store().Save())
+  if (!Store().Save() && !Store().LastWriteCommitted())
   {
     reg.amps.pop_back();
     return -1;
   }
-  return (int)reg.amps.size() - 1;
+  return CustomAmpIndexById(id);
 }
 
 // Update an existing custom amp in place (preserving its id), keeping the display
@@ -225,6 +226,7 @@ inline int UpdateCustomAmp(int idx, const CustomAmp& amp)
   a.name = unique;
   a.art = ((a.art % kNumCustomArts) + kNumCustomArts) % kNumCustomArts;
   CustomAmp previous = reg.amps[(size_t)idx];
+  const std::string id = a.id;
   for (const auto& oldFile : previous.files)
   {
     if (oldFile.storedPath.empty())
@@ -239,12 +241,12 @@ inline int UpdateCustomAmp(int idx, const CustomAmp& amp)
       Store().QueueStoredFileDelete(oldFile.storedPath);
   }
   reg.amps[(size_t)idx] = std::move(a);
-  if (!Store().Save())
+  if (!Store().Save() && !Store().LastWriteCommitted())
   {
     reg.amps[(size_t)idx] = std::move(previous);
     return -1;
   }
-  return idx;
+  return CustomAmpIndexById(id);
 }
 
 // Convenience overload (name + art only) used by light callers/tests.
@@ -327,13 +329,14 @@ inline int AddIR(const std::string& name, const std::string& file = "")
   it.id = content::MintId(reg, "ir");
   it.name = name.empty() ? "Imported IR" : name;
   it.file = file;
+  const std::string id = it.id;
   reg.irs.push_back(std::move(it));
-  if (!Store().Save())
+  if (!Store().Save() && !Store().LastWriteCommitted())
   {
     reg.irs.pop_back();
     return -1;
   }
-  return (int)reg.irs.size() - 1;
+  return IRIndexById(id);
 }
 
 inline void RenameIR(int idx, const std::string& name)
@@ -456,6 +459,16 @@ inline void SetIRShaping(int idx, double trimDb, double lowCutHz, double highCut
   Store().Save();
 }
 
+inline bool SetIRShapingById(const std::string& id, double trimDb, double lowCutHz, double highCutHz)
+{
+  std::lock_guard<std::recursive_mutex> contentStoreLock(content::ContentStoreMutex());
+  const int idx = IRIndexById(id);
+  if (idx < 0)
+    return false;
+  SetIRShaping(idx, trimDb, lowCutHz, highCutHz);
+  return true;
+}
+
 // ---------------------------------------------------------------------------
 // Imported pedal captures (F8) - projected from the registry
 // ---------------------------------------------------------------------------
@@ -573,18 +586,19 @@ inline int AddPedal(const std::string& name, const std::string& file = "", const
   it.file = file;
   it.legacyIndex = reg.nextPedalIndex;
   const int prevNextIndex = reg.nextPedalIndex;
+  const std::string id = it.id;
   reg.nextPedalIndex = it.legacyIndex + 1;
   reg.pedals.push_back(std::move(it));
   // Same contract as AddIR: an import that cannot be persisted did not happen.
   // The index is rolled back too, or every failed import would burn one of the 64
   // capture slots for the lifetime of the library.
-  if (!Store().Save())
+  if (!Store().Save() && !Store().LastWriteCommitted())
   {
     reg.pedals.pop_back();
     reg.nextPedalIndex = prevNextIndex;
     return -1;
   }
-  return (int)reg.pedals.size() - 1;
+  return PedalIndexById(id);
 }
 
 inline void RenamePedal(int idx, const std::string& name)
@@ -882,7 +896,16 @@ inline int AddPresetForOwner(const std::string& ownerKey, const std::string& nam
   bank.push_back(std::move(pr));
   // Save() replaces the registry with the merge of disk and memory, so `bank`
   // dangles past this line and the merged bank may hold another writer's rows.
-  Store().Save();
+  if (!Store().Save() && !Store().LastWriteCommitted())
+  {
+    auto& banks = Store().reg().presetBanks;
+    const auto it = banks.find(ownerKey);
+    if (it != banks.end())
+      it->second.erase(std::remove_if(it->second.begin(), it->second.end(),
+                                      [&id](const content::Preset& preset) { return preset.id == id; }),
+                       it->second.end());
+    return -1;
+  }
   return PresetIndexByIdForOwner(ownerKey, id);
 }
 
@@ -907,9 +930,20 @@ inline bool OverwritePresetForOwner(const std::string& ownerKey, int idx)
   auto& banks = Store().reg().presetBanks;
   auto it = banks.find(ownerKey);
   if (it == banks.end() || idx < 0 || idx >= (int)it->second.size())
-    return true;
+    return false;
+  const std::string id = it->second[(size_t)idx].id;
+  const VoLumAmpSettings previous = it->second[(size_t)idx].settings;
   it->second[(size_t)idx].settings = captured;
-  Store().Save();
+  if (!Store().Save() && !Store().LastWriteCommitted())
+  {
+    auto& currentBanks = Store().reg().presetBanks;
+    const auto current = currentBanks.find(ownerKey);
+    if (current != currentBanks.end())
+      for (auto& preset : current->second)
+        if (preset.id == id)
+          preset.settings = previous;
+    return false;
+  }
   return true;
 }
 

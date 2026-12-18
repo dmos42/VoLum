@@ -1381,6 +1381,66 @@ TEST_CASE("Saving a preset into an on-disk library returns the row it wrote")
   fs::remove_all(base, ec);
 }
 
+TEST_CASE("On-disk merges return custom amp rows by stable id")
+{
+  using namespace volum::custom;
+  namespace fs = std::filesystem;
+  auto& store = volum::content::GlobalContentStore();
+  const auto savedReg = store.reg();
+  const fs::path base = volum_test::ProcessTempRoot() / "volum-custom-amp-merged-row";
+  std::error_code ec;
+  fs::remove_all(base, ec);
+  fs::create_directories(base, ec);
+  store.SetBaseDir(base);
+  store.reg() = {};
+  REQUIRE(store.Save());
+
+  auto make = [](const char* id) {
+    CustomAmp amp;
+    amp.id = id;
+    amp.name = id;
+    return amp;
+  };
+  auto reset = [&](std::vector<CustomAmp> initial) {
+    store.reg() = {};
+    REQUIRE(store.Save());
+    store.reg().amps = std::move(initial);
+    REQUIRE(store.Save());
+  };
+
+  reset({make("amp_a"), make("amp_b")});
+  {
+    volum::content::ContentStore sibling(base);
+    REQUIRE(sibling.Load());
+    sibling.reg().amps.push_back(make("amp_external"));
+    REQUIRE(sibling.Save());
+  }
+  store.reg().amps = {make("amp_b"), make("amp_a")};
+  const int added = AddCustomAmp("New", 0);
+  REQUIRE(added == 2);
+  CHECK(CustomAmpAt(added).name == "New");
+  REQUIRE(store.reg().amps.size() == 4);
+  CHECK(store.reg().amps[3].id == "amp_external");
+
+  reset({make("amp_a"), make("amp_b")});
+  {
+    volum::content::ContentStore sibling(base);
+    REQUIRE(sibling.Load());
+    sibling.reg().amps = {make("amp_b"), make("amp_a"), make("amp_external")};
+    REQUIRE(sibling.Save());
+  }
+  CustomAmp updated = make("amp_a");
+  updated.name = "Updated";
+  const int updatedIdx = UpdateCustomAmp(0, updated);
+  REQUIRE(updatedIdx == 1);
+  CHECK(CustomAmpAt(updatedIdx).name == "Updated");
+  CHECK(store.reg().amps[0].id == "amp_b");
+
+  store.SetBaseDir({});
+  store.reg() = savedReg;
+  fs::remove_all(base, ec);
+}
+
 TEST_CASE("AddPreset keeps a de-duplicated name inside the dialog cap")
 {
   volum::custom::SetActivePresetOwner("test:dedup-cap");
@@ -1475,4 +1535,29 @@ TEST_CASE("A save still lands on the focused amp when another amp's removal shif
   CHECK(volum::custom::SceneIdForFocusedAmp("amp_c") == "amp_c");
 
   amps = saved;
+}
+
+TEST_CASE("IR shaping by id cannot drift onto a neighbour after rows shift")
+{
+  using namespace volum::custom;
+  const int a = AddIR("Shape A", "ir/shape-a.wav");
+  const int b = AddIR("Shape B", "ir/shape-b.wav");
+  const int c = AddIR("Shape C", "ir/shape-c.wav");
+  REQUIRE(a >= 0);
+  REQUIRE(b == a + 1);
+  REQUIRE(c == a + 2);
+  const std::string idB = IRIdAt(b);
+  const std::string idC = IRIdAt(c);
+
+  DeleteIR(a);
+  REQUIRE(IRIndexById(idB) == a);
+  REQUIRE(IRIndexById(idC) == a + 1);
+  REQUIRE(SetIRShapingById(idB, -5.0, 90.0, 10000.0));
+  CHECK(IRShapingById(idB).trimDb == doctest::Approx(-5.0));
+  CHECK(IRShapingById(idC).trimDb == doctest::Approx(0.0));
+  CHECK_FALSE(SetIRShapingById("ir_missing", 3.0, 1.0, 2.0));
+  CHECK(IRShapingById(idC).lowCutHz == doctest::Approx(0.0));
+
+  DeleteIR(IRIndexById(idB));
+  DeleteIR(IRIndexById(idC));
 }
