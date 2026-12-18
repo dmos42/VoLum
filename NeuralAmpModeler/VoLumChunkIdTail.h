@@ -694,35 +694,66 @@ void PutChunkIdTail(Chunk& chunk, const ChunkIdTail& t)
 // in-bounds JSON object is found; otherwise returns false and leaves `out`
 // untouched so callers fall back to empty refs (older chunk / corruption).
 template <typename Chunk>
-bool TryGetChunkIdTail(const Chunk& chunk, int pos, int chunkSize, ChunkIdTail& out, int* posOut = nullptr)
+bool TryGetChunkIdTail(const Chunk& chunk, int pos, int chunkSize, ChunkIdTail& out, int* posOut = nullptr,
+                       bool* malformed = nullptr)
 {
-  if (pos < 0 || pos + static_cast<int>(sizeof(int)) * 2 > chunkSize)
+  if (malformed)
+    *malformed = false;
+  if (pos < 0 || chunkSize < 0 || pos > chunkSize || chunkSize - pos < static_cast<int>(sizeof(int)))
     return false;
   int sentinel = 0;
   int p = chunk.Get(&sentinel, pos);
+  if (p < 0)
+  {
+    if (malformed)
+      *malformed = true;
+    return false;
+  }
   if (sentinel != kVoLumIdTailSentinel)
     return false;
+  if (p > chunkSize || chunkSize - p < static_cast<int>(sizeof(int)))
+  {
+    if (malformed)
+      *malformed = true;
+    return false;
+  }
   int len = 0;
   p = chunk.Get(&len, p);
-  if (len < 0 || p + len > chunkSize)
+  if (p < 0 || len < 0 || p > chunkSize || len > chunkSize - p)
+  {
+    if (malformed)
+      *malformed = true;
     return false;
+  }
   std::string s;
   s.resize(static_cast<size_t>(len));
   for (int i = 0; i < len; ++i)
   {
     char c = 0;
     p = chunk.Get(&c, p);
+    if (p < 0)
+    {
+      if (malformed)
+        *malformed = true;
+      return false;
+    }
     s[static_cast<size_t>(i)] = c;
   }
   try
   {
     const auto j = nlohmann::json::parse(s);
     if (!j.is_object())
+    {
+      if (malformed)
+        *malformed = true;
       return false;
+    }
     out = IdTailFromJson(j);
   }
   catch (...)
   {
+    if (malformed)
+      *malformed = true;
     return false;
   }
   if (posOut)
