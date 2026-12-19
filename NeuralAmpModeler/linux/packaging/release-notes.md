@@ -157,7 +157,10 @@ temporary can die. Audio is untouched: the golden DSP hashes are v24's.
 The CI plumbing got quieter too: the packaging job's 200 MB apt install retries with a
 fresh index when Ubuntu's security mirror rotates a package mid-fetch (it 404'd the job
 twice in a row), and a failing probe prints its whole sanitizer report instead of a
-15-line tail that could cut the error and its stack away.
+15-line tail that could cut the error and its stack away. The tag's doctest leg also
+closed one gap a PR cannot see (it only runs on a tag): two cleanup-failure cases
+staged their hostile filesystem with mode bits, which the root container ignores, and
+now drive a deterministic store seam instead - same retry semantics, every runner.
 
 ## The hardening pass
 
