@@ -126,12 +126,21 @@ void NeuralAmpModeler::_BuildVoLumLayout(IGraphics* pGraphics)
           // The sidebar has nowhere to show a message, unlike the Manage panel. At
           // least record it, so a library that refused the write is diagnosable from
           // volum.log instead of only visible as an amp that comes back on relaunch.
-          if (volum::custom::Store().TakeWriteFailure())
+          bool writeFailed = false;
+          bool writeCommitted = false;
           {
-            VOLUM_LOG("library", "custom amp deleted in the UI but the library write failed");
+            const std::lock_guard<std::recursive_mutex> contentStoreLock(volum::content::ContentStoreMutex());
+            writeFailed = volum::custom::Store().TakeWriteFailure();
+            writeCommitted = volum::custom::Store().LastWriteCommitted();
+          }
+          if (writeFailed)
+          {
+            const char* message = writeCommitted
+                                    ? "The catalog was saved, but some obsolete files could not be removed. VoLum will retry the cleanup."
+                                    : "Your library could not be saved - this change will be lost.";
+            VOLUM_LOG("library", message);
             if (auto* gfx = GetUI())
-              _ShowMessageBox(
-                gfx, "Your library could not be saved - this change will be lost.", "VoLum", EMsgBoxType::kMB_OK);
+              _ShowMessageBox(gfx, message, "VoLum", EMsgBoxType::kMB_OK);
           }
           auto* pGfx2 = GetUI();
           if (!pGfx2)

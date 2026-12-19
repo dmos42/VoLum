@@ -2043,8 +2043,8 @@ TEST_CASE("SerializeState carries custom-amp scenes in the chunk, not the librar
   // reference to the library's map here would be the shared-state bug returning.
   RequireDoesNotContain(source, "reg().customScenes");
 
-  // The constructor must not re-read the file over a live sibling's unflushed
-  // catalog: every plugin instance's constructor reaches the same global store.
+  // The constructor refreshes a clean catalog but must not re-read over a live
+  // sibling's unflushed work: every plugin instance reaches the same global store.
   RequireContains(source, "volum::content::GlobalContentStore().EnsureLoaded();");
   RequireDoesNotContain(source, "volum::content::GlobalContentStore().Load();");
 }
@@ -2125,9 +2125,9 @@ TEST_CASE("A chunk truncated inside the per-amp tail leaves every scene alone")
   // The tail is fifteen scenes, the lock flags and the lock snapshots. A failed read
   // spares the numbers but still writes every boolean from a local carrying the
   // decoder's default (see the codec test), so one truncation used to reset the
-  // toggles of all fifteen amps, and the instance then saved them. Rejecting the
-  // load instead is not available here: the same version predicate matches upstream
-  // NAM projects, which have no VoLum tail at all.
+  // toggles of all fifteen amps, and the instance then saved them. A missing tail
+  // remains valid for upstream NAM projects; a tail that starts and then truncates
+  // rejects the restore before config or scene state is applied.
   const std::string source = ReadPluginSource();
 
   RequireContains(source, "auto pendingAmpSettings = mVolumAmpSettings;");
@@ -2145,8 +2145,25 @@ TEST_CASE("A chunk truncated inside the per-amp tail leaves every scene alone")
   RequireContains(source, "const bool haveSelection = selectionEnd >= 0;");
   RequireDoesNotContain(source, "pos = volum::GetVoLumChunkSelection(chunk, pos, selection);");
 
-  // And there is no id tail behind a tail that did not read.
-  RequireContains(source, "perAmpTailComplete && volum::TryGetChunkIdTail(");
+  // And there is no id tail behind a tail that did not read. A present but
+  // damaged id tail is corrupt input, not an older chunk with no references.
+  RequireContains(source, "if (haveSelection && !perAmpTailComplete)");
+  RequireContains(source, "&idTailPos, &idTailMalformed)");
+  RequireContains(source, "if (idTailMalformed)");
+  const std::string entry = MemberFnUntilNext(source, "int NeuralAmpModeler::UnserializeState(");
+  RequireDoesNotContain(entry, "SerializeState(rollback");
+  RequireDoesNotContain(entry, "restoreRollback");
+  const auto incomplete = source.find("if (haveSelection && !perAmpTailComplete)");
+  const auto idTail = source.find("volum::TryGetChunkIdTail(chunk, pos, chunk.Size(), idTail");
+  const auto apply = source.find("_UnserializeApplyConfig(config);", idTail);
+  const auto scenes = source.find("mVolumAmpSettings = pendingAmpSettings;", apply);
+  REQUIRE(incomplete != std::string::npos);
+  REQUIRE(idTail != std::string::npos);
+  REQUIRE(apply != std::string::npos);
+  REQUIRE(scenes != std::string::npos);
+  CHECK(incomplete < idTail);
+  CHECK(idTail < apply);
+  CHECK(apply < scenes);
 
   // The headerless legacy path applied its config even when the read failed.
   RequireContains(source, "rejecting truncated headerless chunk");
@@ -2579,7 +2596,12 @@ TEST_CASE("Destructive confirmations act on the item they named, not on a row nu
   const std::string overlay = ReadText(RepoRoot() / "NeuralAmpModeler" / "VoLumCustomOverlay.h");
 
   RequireContains(overlay, "std::string RowIdAt(int idx) const");
+  RequireContains(overlay, "std::vector<std::string> mItemIds;");
+  RequireContains(overlay, "mItemIds[(size_t)idx]");
   RequireContains(overlay, "int RowIndexById(const std::string& id) const");
+  RequireContains(overlay, "mPopupIrId = id;");
+  RequireContains(overlay, "SetIRShapingById(mPopupIrId");
+  RequireDoesNotContain(overlay, "mPopupIrIdx");
   // Both destructive confirmations resolve at confirm time and bail out by name.
   RequireContains(overlay, "const int now = volum::ResolveConfirmRowIndex(id, idx, RowIndexById(id));");
   RequireContains(overlay, "is no longer in your library.");
@@ -2623,7 +2645,7 @@ TEST_CASE("Every preset operation names the owner of the bank it acts on")
   const std::string source = ReadPluginSource();
 
   RequireContains(source, "std::string NeuralAmpModeler::_VolumClaimPresetOps()");
-  RequireContains(source, "volum::custom::PresetHookOwner() = this;");
+  RequireContains(source, "volum::custom::InstallInstancePresetHooks(");
   RequireContains(source, "volum::custom::ClearPresetHooksIfOwnedBy(this);");
 
   auto count = [&source](const char* needle) {
@@ -3287,11 +3309,14 @@ TEST_CASE("tier2b a missing IR id is cleared on the scene that recalled it")
 TEST_CASE("tier2b sidebar delete tells the user when the library write fails")
 {
   const std::string build = ReadText(RepoRoot() / "NeuralAmpModeler" / "VoLumLayoutBuild.inc.cpp");
-  const auto fail = build.find("if (volum::custom::Store().TakeWriteFailure())");
+  const auto fail = build.find("writeFailed = volum::custom::Store().TakeWriteFailure();");
   REQUIRE(fail != std::string::npos);
-  const std::string branch = build.substr(fail, 700);
+  const std::string branch = build.substr(fail, 1200);
+  RequireContains(branch, "writeCommitted = volum::custom::Store().LastWriteCommitted();");
+  RequireContains(build, "ContentStoreMutex()");
   RequireContains(branch, "_ShowMessageBox(");
   RequireContains(branch, "Your library could not be saved - this change will be lost.");
+  RequireContains(branch, "some obsolete files could not be removed");
 }
 
 TEST_CASE("tier2b opening the window shows a corrupt-library recovery")

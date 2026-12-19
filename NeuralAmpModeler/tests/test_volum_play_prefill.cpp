@@ -145,6 +145,7 @@ TEST_CASE("A fresh install is pre-filled once and the board is saved")
   REQUIRE_FALSE(std::filesystem::exists(store.RegistryPath()));
 
   CHECK(store.PrefillMidiSoundMapOnce(ShippedPrefill()));
+  CHECK(store.LastWriteCommitted());
   CheckPrefilledBoard(store.reg().midiSoundMap);
   CHECK_FALSE(store.HasUnflushedChanges());
   CheckPrefilledBoard(MapOnDisk(base));
@@ -167,6 +168,7 @@ TEST_CASE("A 1.2.x library is pre-filled and keeps everything it had")
     const auto before = nlohmann::json::parse(fixture);
 
     CHECK(store.PrefillMidiSoundMapOnce(ShippedPrefill()));
+    CHECK(store.LastWriteCommitted());
     CheckPrefilledBoard(MapOnDisk(base));
 
     ContentStore reread(base);

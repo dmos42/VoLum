@@ -129,7 +129,8 @@ std::vector<float> runDirect(WrapperEngine& we, const std::vector<float>& tone, 
     if (paramValue >= 0.0 && offset == 0)
       we.queueParamChange(we.params[kCheckParamIndex].id, paramValue, 0);
 
-    we.process(frames);
+    if (!we.process(frames))
+      return {};
     // Collect planar (L then R) so every surface's WAV has the same layout.
     out.insert(out.end(), outBuf.begin(), outBuf.begin() + frames);
     out.insert(out.end(), outBuf.begin() + we.eng.blockFrames,
@@ -442,7 +443,7 @@ const void* lv2CheckRetrieve(LV2_State_Handle handle, uint32_t, size_t* size, ui
     *type = 2; // the check map's answer for atom:Chunk
 
   if (flags)
-    *flags = LV2_STATE_IS_POD | LV2_STATE_IS_PORTABLE;
+    *flags = LV2_STATE_IS_POD;
 
   return bytes->data();
 }
@@ -539,6 +540,11 @@ int main(int argc, char** argv)
 
   const std::vector<float> directA = runDirect(direct, tone, -1.0);
   const std::vector<float> directB = runDirect(direct, tone, kCheckParamValue);
+  if (directA.size() != tone.size() || directB.size() != tone.size())
+  {
+    fprintf(stderr, "volum-wrapper-check : le moteur direct a signale une erreur process\n");
+    return 3;
+  }
   const std::string directHashA = sha256(directA);
   const std::string directHashB = sha256(directB);
 
@@ -671,6 +677,11 @@ int main(int argc, char** argv)
 
     std::this_thread::sleep_for(std::chrono::milliseconds(kSettleMs));
     const std::vector<float> saved = runDirect(session, tone, kCheckParamValue);
+    if (saved.size() != tone.size())
+    {
+      fprintf(stderr, "volum-wrapper-check : erreur process pendant la sauvegarde directe\n");
+      return 3;
+    }
 
     if (!session.saveState(savedState) || savedState.empty())
     {

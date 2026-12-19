@@ -110,7 +110,7 @@ void NeuralAmpModeler::_VolumAssignPlaySound(int slot, const volum::SoundChoice&
   const auto before = store.reg().midiSoundMap;
   if (!volum::content::AssignMidiSound(store.reg(), slot, sound.ampId, sound.presetId))
     return;
-  if (!store.Save())
+  if (!store.Save() && !store.LastWriteCommitted())
     store.reg().midiSoundMap = before;
   // Both surfaces, always: the caller can be the PLAY rail or the Settings MIDI
   // tab, and the one that is not on screen must not keep a stale list.
@@ -127,7 +127,7 @@ void NeuralAmpModeler::_VolumClearPlaySound(int slot)
   const auto before = store.reg().midiSoundMap;
   if (!volum::content::ClearMidiSound(store.reg(), slot))
     return;
-  if (!store.Save())
+  if (!store.Save() && !store.LastWriteCommitted())
     store.reg().midiSoundMap = before;
   if (mVolumLastRecalledPlaySlot == slot)
     mVolumLastRecalledPlaySlot = -1;
@@ -169,7 +169,7 @@ void NeuralAmpModeler::_VolumInsertPlaySound(int fromSlot, int beforeSlot)
   const auto before = store.reg().midiSoundMap;
   if (!volum::content::InsertMidiSoundAmongAssigned(store.reg(), fromSlot, beforeSlot))
     return;
-  if (!store.Save())
+  if (!store.Save() && !store.LastWriteCommitted())
   {
     store.reg().midiSoundMap = before;
     return;
@@ -189,7 +189,7 @@ void NeuralAmpModeler::_VolumSwapPlaySounds(int slotA, int slotB)
   const auto before = store.reg().midiSoundMap;
   if (!volum::content::SwapMidiSoundSlots(store.reg(), slotA, slotB))
     return;
-  if (!store.Save())
+  if (!store.Save() && !store.LastWriteCommitted())
   {
     store.reg().midiSoundMap = before;
     return;

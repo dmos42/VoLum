@@ -24,10 +24,13 @@
 #include "clap/ext/state.h"
 
 #include <algorithm>
+#include <cerrno>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <new>
 
 namespace volumlinux
@@ -46,6 +49,8 @@ constexpr unsigned int kMaxBlockFrames = 512;
 struct ClapInstance
 {
   WrapperEngine engine;
+  bool active = false;
+  bool processing = false;
 };
 
 ClapInstance* selfOf(const clap_plugin_t* plugin)
@@ -62,63 +67,109 @@ bool clapInit(const clap_plugin* plugin)
   if (!self)
     return false;
 
-  std::string err;
-  const int status = self->engine.open(48000.0, kMaxBlockFrames, err);
-
-  if (status != kLoadOk)
+  try
   {
-    fprintf(stderr, "VoLum.clap : %s\n", err.c_str());
+    std::string err;
+    const int status = self->engine.open(48000.0, kMaxBlockFrames, err, false);
+    if (status != kLoadOk)
+    {
+      fprintf(stderr, "VoLum.clap : %s\n", err.c_str());
+      return false;
+    }
+    return true;
+  }
+  catch (...)
+  {
+    self->engine.close();
+    fprintf(stderr, "VoLum.clap : echec de l'initialisation\n");
     return false;
   }
-
-  return true;
 }
 
 void clapDestroy(const clap_plugin* plugin)
 {
-  auto* self = selfOf(plugin);
-
-  if (!self)
+  if (!plugin)
     return;
 
-  self->engine.close();
+  auto* self = selfOf(plugin);
+  try
+  {
+    if (self)
+      self->engine.close();
+  }
+  catch (...)
+  {
+    fprintf(stderr, "VoLum.clap : erreur pendant la destruction\n");
+  }
   delete self;
+  delete plugin;
 }
 
 bool clapActivate(const clap_plugin* plugin, double rate, uint32_t minFrames, uint32_t maxFrames)
 {
   auto* self = selfOf(plugin);
-
-  if (!self || maxFrames == 0)
+  if (!self || self->active || !(rate > 0.0) || maxFrames == 0)
     return false;
 
   (void)minFrames;
-
   const unsigned int frames = std::min(uint32_t(kMaxBlockFrames), maxFrames);
-
-  if (!startProcessing(self->engine.loaded, rate, int(frames), true))
+  if (!startProcessing(self->engine.loaded, rate, int(frames), true, false))
     return false;
 
-  // The engine's buffers are sized for the new block; inputParameterChanges
-  // stays wired to self->engine.paramChanges across the re-setup.
-  self->engine.eng.setup(self->engine.loaded, frames);
-  return true;
+  try
+  {
+    self->engine.eng.setup(self->engine.loaded, frames);
+    self->engine.eng.data.inputParameterChanges = &self->engine.paramChanges;
+    self->active = true;
+    return true;
+  }
+  catch (...)
+  {
+    stopProcessing(self->engine.loaded);
+    return false;
+  }
 }
+
+void clapStopProcessing(const clap_plugin* plugin);
 
 void clapDeactivate(const clap_plugin* plugin)
 {
   auto* self = selfOf(plugin);
-
-  if (!self || !self->engine.loaded.processor)
+  if (!self)
     return;
 
-  self->engine.loaded.processor->setProcessing(0);
-  self->engine.loaded.component->setActive(0);
+  clapStopProcessing(plugin);
+  if (!self->active)
+    return;
+  self->active = false;
+  if (self->engine.loaded.component
+      && self->engine.loaded.component->setActive(0) != sdk::kResultOk)
+    fprintf(stderr, "VoLum.clap : erreur pendant la desactivation\n");
 }
 
-bool clapStartProcessing(const clap_plugin*) { return true; }
+bool clapStartProcessing(const clap_plugin* plugin)
+{
+  auto* self = selfOf(plugin);
+  if (!self || !self->active || !self->engine.loaded.processor)
+    return false;
+  if (self->processing)
+    return true;
+  if (self->engine.loaded.processor->setProcessing(1) != sdk::kResultOk)
+    return false;
+  self->processing = true;
+  return true;
+}
 
-void clapStopProcessing(const clap_plugin*) {}
+void clapStopProcessing(const clap_plugin* plugin)
+{
+  auto* self = selfOf(plugin);
+  if (!self || !self->processing)
+    return;
+  self->processing = false;
+  if (self->engine.loaded.processor
+      && self->engine.loaded.processor->setProcessing(0) != sdk::kResultOk)
+    fprintf(stderr, "VoLum.clap : erreur pendant l'arret du traitement\n");
+}
 
 void clapReset(const clap_plugin*) {}
 
@@ -129,11 +180,15 @@ void clapQueueChunkEvents(ClapInstance& self, const clap_input_events_t* events,
                           unsigned int frames)
 {
   WrapperEngine& we = self.engine;
+  if (!events || !events->size || !events->get)
+    return;
   const uint32_t count = events->size(events);
 
   for (uint32_t i = 0; i < count; ++i)
   {
     const auto* header = events->get(events, i);
+    if (!header || header->space_id != CLAP_CORE_EVENT_SPACE_ID)
+      continue;
 
     if (header->time < offset || header->time >= offset + frames)
       continue;
@@ -144,12 +199,17 @@ void clapQueueChunkEvents(ClapInstance& self, const clap_input_events_t* events,
     {
       case CLAP_EVENT_PARAM_VALUE:
       {
+        if (header->size < sizeof(clap_event_param_value_t))
+          break;
         const auto* ev = reinterpret_cast<const clap_event_param_value_t*>(header);
-        we.queueParamChange(vst::ParamID(ev->param_id), ev->value, eventOffset);
+        if (std::isfinite(ev->value) && ev->value >= 0.0 && ev->value <= 1.0)
+          we.queueParamChange(vst::ParamID(ev->param_id), ev->value, eventOffset);
         break;
       }
       case CLAP_EVENT_NOTE_ON:
       {
+        if (header->size < sizeof(clap_event_note_t))
+          break;
         const auto* ev = reinterpret_cast<const clap_event_note_t*>(header);
         const uint8_t channel = ev->channel >= 0 && ev->channel <= 15 ? uint8_t(ev->channel) : 0;
         const uint8_t bytes[3] = {uint8_t(0x90 | channel), uint8_t(ev->key & 0x7f),
@@ -159,6 +219,8 @@ void clapQueueChunkEvents(ClapInstance& self, const clap_input_events_t* events,
       }
       case CLAP_EVENT_NOTE_OFF:
       {
+        if (header->size < sizeof(clap_event_note_t))
+          break;
         const auto* ev = reinterpret_cast<const clap_event_note_t*>(header);
         const uint8_t channel = ev->channel >= 0 && ev->channel <= 15 ? uint8_t(ev->channel) : 0;
         const uint8_t bytes[3] = {uint8_t(0x80 | channel), uint8_t(ev->key & 0x7f), 0};
@@ -167,6 +229,8 @@ void clapQueueChunkEvents(ClapInstance& self, const clap_input_events_t* events,
       }
       case CLAP_EVENT_MIDI:
       {
+        if (header->size < sizeof(clap_event_midi_t))
+          break;
         const auto* ev = reinterpret_cast<const clap_event_midi_t*>(header);
         we.eng.queueMidi(ev->data, 3, eventOffset);
         break;
@@ -181,29 +245,39 @@ clap_process_status clapProcess(const clap_plugin* plugin, const clap_process_t*
 {
   auto* self = selfOf(plugin);
 
-  if (!self || !self->engine.loaded.processor)
-    return CLAP_PROCESS_ERROR;
-
-  if (!process->audio_inputs || !process->audio_outputs || process->audio_inputs_count < 1
-      || process->audio_outputs_count < 1 || !process->audio_inputs[0].data32
-      || !process->audio_outputs[0].data32 || process->audio_inputs[0].channel_count < 2
-      || process->audio_outputs[0].channel_count < 2)
-    // connectAudio indexes channel 1: only run against the stereo buses the
-    // audio-ports extension declares.
-    return CLAP_PROCESS_ERROR;
-
-  WrapperEngine& we = self->engine;
-  const unsigned int blockFrames = we.eng.blockFrames;
-
-  for (unsigned int offset = 0; offset < process->frames_count; offset += blockFrames)
+  try
   {
-    const unsigned int frames = std::min(blockFrames, process->frames_count - offset);
-    we.connectAudio(process->audio_inputs[0].data32, process->audio_outputs[0].data32, offset);
-    clapQueueChunkEvents(*self, process->in_events, offset, frames);
-    we.process(frames);
-  }
+    if (!self || !self->active || !self->processing || !self->engine.loaded.processor || !process)
+      return CLAP_PROCESS_ERROR;
 
-  return CLAP_PROCESS_CONTINUE;
+    if (!process->audio_inputs || !process->audio_outputs || process->audio_inputs_count < 1
+        || process->audio_outputs_count < 1 || !process->audio_inputs[0].data32
+        || !process->audio_outputs[0].data32 || process->audio_inputs[0].channel_count < 2
+        || process->audio_outputs[0].channel_count < 2 || !process->audio_inputs[0].data32[0]
+        || !process->audio_inputs[0].data32[1] || !process->audio_outputs[0].data32[0]
+        || !process->audio_outputs[0].data32[1])
+      return CLAP_PROCESS_ERROR;
+
+    WrapperEngine& we = self->engine;
+    const unsigned int blockFrames = we.eng.blockFrames;
+    if (blockFrames == 0)
+      return CLAP_PROCESS_ERROR;
+
+    for (unsigned int offset = 0; offset < process->frames_count; offset += blockFrames)
+    {
+      const unsigned int frames = std::min(blockFrames, process->frames_count - offset);
+      we.connectAudio(process->audio_inputs[0].data32, process->audio_outputs[0].data32, offset);
+      clapQueueChunkEvents(*self, process->in_events, offset, frames);
+      if (!we.process(frames))
+        return CLAP_PROCESS_ERROR;
+    }
+
+    return CLAP_PROCESS_CONTINUE;
+  }
+  catch (...)
+  {
+    return CLAP_PROCESS_ERROR;
+  }
 }
 
 // MARK: the extensions a host asks for
@@ -227,7 +301,7 @@ bool clapParamGetInfo(const clap_plugin* plugin, uint32_t index, clap_param_info
   const WrapperParam& p = self->engine.params[index];
   std::memset(info, 0, sizeof(*info));
   info->id = clap_id(p.id);
-  info->flags = 0;
+  info->flags = CLAP_PARAM_IS_AUTOMATABLE;
   info->cookie = nullptr;
   std::strncpy(info->name, p.name.c_str(), CLAP_NAME_SIZE - 1);
   info->min_value = 0.0;
@@ -249,7 +323,7 @@ bool clapParamGetValue(const clap_plugin* plugin, clap_id paramId, double* outVa
 
 bool clapParamValueToText(const clap_plugin*, clap_id, double value, char* buffer, uint32_t capacity)
 {
-  if (!buffer || capacity == 0)
+  if (!buffer || capacity == 0 || !std::isfinite(value))
     return false;
 
   std::snprintf(buffer, capacity, "%.3f", value);
@@ -261,34 +335,39 @@ bool clapParamTextToValue(const clap_plugin*, clap_id, const char* text, double*
   if (!text || !outValue)
     return false;
 
-  *outValue = std::strtod(text, nullptr);
+  char* end = nullptr;
+  errno = 0;
+  const double value = std::strtod(text, &end);
+  if (end == text || !end || *end != '\0' || errno == ERANGE || !std::isfinite(value) || value < 0.0
+      || value > 1.0)
+    return false;
+  *outValue = value;
   return true;
 }
 
-/** A parameter change that arrives while the plug-in is not processing: the
- *  block's parameter changes are handed over with a zero-frame process, the
- *  VST3 way of flushing. */
+/** CLAP flushes parameter changes on the main thread while audio is stopped.
+ *  Apply them directly to the controller; calling process(0) here would violate
+ *  the VST3 processing state and would not deliver a real-time block. */
 void clapParamFlush(const clap_plugin* plugin, const clap_input_events_t* in, const clap_output_events_t*)
 {
   auto* self = selfOf(plugin);
-
-  if (!self || !self->engine.loaded.processor)
+  if (!self || !self->engine.loaded.controller || !in || !in->size || !in->get)
     return;
 
   const uint32_t count = in->size(in);
-
   for (uint32_t i = 0; i < count; ++i)
   {
     const auto* header = in->get(in, i);
-
-    if (header->type != CLAP_EVENT_PARAM_VALUE)
+    if (!header || header->space_id != CLAP_CORE_EVENT_SPACE_ID || header->type != CLAP_EVENT_PARAM_VALUE
+        || header->size < sizeof(clap_event_param_value_t))
       continue;
 
     const auto* ev = reinterpret_cast<const clap_event_param_value_t*>(header);
-    self->engine.queueParamChange(vst::ParamID(ev->param_id), ev->value, int(header->time));
+    if (!std::isfinite(ev->value) || ev->value < 0.0 || ev->value > 1.0)
+      continue;
+    if (self->engine.loaded.controller->setParamNormalized(vst::ParamID(ev->param_id), ev->value) != sdk::kResultOk)
+      fprintf(stderr, "VoLum.clap : changement de parametre refuse (id %u)\n", unsigned(ev->param_id));
   }
-
-  self->engine.process(0);
 }
 
 // MARK: the state (issue #15)
@@ -297,10 +376,22 @@ void clapParamFlush(const clap_plugin* plugin, const clap_input_events_t* in, co
  *  a session, so a CLAP session and a VST3 session carry the same thing. */
 int64_t clapStateWrite(const clap_ostream* stream, const void* buffer, uint64_t size)
 {
-  auto* out = static_cast<std::vector<uint8_t>*>(stream->ctx);
-  const auto* p = static_cast<const uint8_t*>(buffer);
-  out->insert(out->end(), p, p + size);
-  return int64_t(size);
+  if (!stream || !stream->ctx || size > uint64_t(INT64_MAX) || (!buffer && size != 0))
+    return -1;
+  if (size == 0)
+    return 0;
+
+  try
+  {
+    auto* out = static_cast<std::vector<uint8_t>*>(stream->ctx);
+    const auto* p = static_cast<const uint8_t*>(buffer);
+    out->insert(out->end(), p, p + size);
+    return int64_t(size);
+  }
+  catch (...)
+  {
+    return -1;
+  }
 }
 
 bool clapStateSave(const clap_plugin* plugin, const clap_ostream* stream)
@@ -310,21 +401,32 @@ bool clapStateSave(const clap_plugin* plugin, const clap_ostream* stream)
   if (!self || !stream || !stream->write)
     return false;
 
-  std::vector<uint8_t> state;
+  try
+  {
+    std::vector<uint8_t> state;
+    if (!self->engine.saveState(state) || state.empty() || state.size() > uint64_t(INT64_MAX))
+      return false;
 
-  if (!self->engine.saveState(state))
+    return stream->write(stream, state.data(), state.size()) == int64_t(state.size());
+  }
+  catch (...)
+  {
     return false;
-
-  return stream->write(stream, state.data(), state.size()) == int64_t(state.size());
+  }
 }
 
 int64_t clapStateRead(const clap_istream* stream, void* buffer, uint64_t size)
 {
+  if (!stream || !stream->ctx || (!buffer && size != 0))
+    return -1;
+  if (size == 0)
+    return 0;
+
   auto* ctx = static_cast<MemIBStream*>(stream->ctx);
   sdk::int32 got = 0;
   const sdk::int32 want = size > uint64_t(INT32_MAX) ? INT32_MAX : sdk::int32(size);
   ctx->read(buffer, want, &got);
-  return int64_t(got); // 0 at end of file, the contract clap_istream documents
+  return int64_t(got);
 }
 
 bool clapStateLoad(const clap_plugin* plugin, const clap_istream* stream)
@@ -334,28 +436,33 @@ bool clapStateLoad(const clap_plugin* plugin, const clap_istream* stream)
   if (!self || !stream || !stream->read)
     return false;
 
-  MemIBStream state;
-  uint8_t buf[4096];
-
-  for (;;)
+  try
   {
-    const int64_t got = stream->read(stream, buf, sizeof(buf));
+    MemIBStream state;
+    uint8_t buf[4096];
 
-    if (got < 0)
-      return false;
+    for (;;)
+    {
+      const int64_t got = stream->read(stream, buf, sizeof(buf));
 
-    if (got == 0)
-      break;
+      if (got < 0 || uint64_t(got) > sizeof(buf))
+        return false;
 
-    state.bytes.insert(state.bytes.end(), buf, buf + got);
+      if (got == 0)
+        break;
+
+      state.bytes.insert(state.bytes.end(), buf, buf + got);
+    }
+
+    if (state.bytes.empty())
+      return true;
+
+    return self->engine.loadState(state.bytes.data(), state.bytes.size());
   }
-
-  // Nothing stored (a host resetting) is not an error: the plug-in stays where
-  // its defaults put it - the same rule lv2Restore applies.
-  if (state.bytes.empty())
-    return true;
-
-  return self->engine.loadState(state.bytes.data(), state.bytes.size());
+  catch (...)
+  {
+    return false;
+  }
 }
 
 clap_plugin_state_t gStateExt = {clapStateSave, clapStateLoad};
@@ -408,25 +515,32 @@ clap_plugin_factory_t gFactory = {};
 
 const clap_plugin_t* clapCreatePlugin(const clap_plugin_factory*, const clap_host_t* host, const char* pluginId)
 {
-  if (pluginId && std::strcmp(pluginId, kPluginUri) != 0)
+  if (!pluginId || std::strcmp(pluginId, kPluginUri) != 0)
     return nullptr;
 
-  auto* self = new (std::nothrow) ClapInstance();
-
-  if (!self)
-    return nullptr;
-
-  auto* plugin = new (std::nothrow) clap_plugin_t(gPluginTemplate);
-
-  if (!plugin)
+  ClapInstance* self = nullptr;
+  clap_plugin_t* plugin = nullptr;
+  try
   {
+    self = new (std::nothrow) ClapInstance();
+    if (!self)
+      return nullptr;
+    plugin = new (std::nothrow) clap_plugin_t(gPluginTemplate);
+    if (!plugin)
+    {
+      delete self;
+      return nullptr;
+    }
+    plugin->plugin_data = self;
+    (void)host;
+    return plugin;
+  }
+  catch (...)
+  {
+    delete plugin;
     delete self;
     return nullptr;
   }
-
-  plugin->plugin_data = self;
-  (void)host;
-  return plugin;
 }
 
 uint32_t clapPluginCount(const clap_plugin_factory*) { return 1; }
@@ -449,7 +563,14 @@ const void* clapGetFactory(const char* factoryId)
 
   // A host may scan without calling init first: the descriptor is filled on
   // the first factory request either way.
-  volumlinux::initClapSurfaces();
+  try
+  {
+    volumlinux::initClapSurfaces();
+  }
+  catch (...)
+  {
+    return nullptr;
+  }
 
   if (std::strcmp(factoryId, CLAP_PLUGIN_FACTORY_ID) == 0)
     return &gFactory;
@@ -477,42 +598,42 @@ namespace volumlinux
  *  surface belongs to an instance. */
 void initClapSurfaces()
 {
-  if (gDescriptor.id)
-    return;
+  static std::once_flag once;
+  std::call_once(once, []() {
+    gDescriptor.clap_version = CLAP_VERSION_INIT;
+    gDescriptor.id = kPluginUri;
+    gDescriptor.name = kPluginName;
+    gDescriptor.vendor = "Lum";
+    gDescriptor.url = kPluginUri;
+    gDescriptor.version = kPluginVersion;
+    gDescriptor.features = kFeatures;
 
-  gDescriptor.clap_version = CLAP_VERSION_INIT;
-  gDescriptor.id = kPluginUri;
-  gDescriptor.name = kPluginName;
-  gDescriptor.vendor = "Lum";
-  gDescriptor.url = kPluginUri;
-  gDescriptor.version = kPluginVersion;
-  gDescriptor.features = kFeatures;
+    gPluginTemplate.desc = &gDescriptor;
+    gPluginTemplate.init = clapInit;
+    gPluginTemplate.destroy = clapDestroy;
+    gPluginTemplate.activate = clapActivate;
+    gPluginTemplate.deactivate = clapDeactivate;
+    gPluginTemplate.start_processing = clapStartProcessing;
+    gPluginTemplate.stop_processing = clapStopProcessing;
+    gPluginTemplate.reset = clapReset;
+    gPluginTemplate.process = clapProcess;
+    gPluginTemplate.get_extension = clapGetExtension;
+    gPluginTemplate.on_main_thread = [](const clap_plugin*) {};
 
-  gPluginTemplate.desc = &gDescriptor;
-  gPluginTemplate.init = clapInit;
-  gPluginTemplate.destroy = clapDestroy;
-  gPluginTemplate.activate = clapActivate;
-  gPluginTemplate.deactivate = clapDeactivate;
-  gPluginTemplate.start_processing = clapStartProcessing;
-  gPluginTemplate.stop_processing = clapStopProcessing;
-  gPluginTemplate.reset = clapReset;
-  gPluginTemplate.process = clapProcess;
-  gPluginTemplate.get_extension = clapGetExtension;
-  gPluginTemplate.on_main_thread = [](const clap_plugin*) {};
+    gParamsExt.count = clapParamCount;
+    gParamsExt.get_info = clapParamGetInfo;
+    gParamsExt.get_value = clapParamGetValue;
+    gParamsExt.value_to_text = clapParamValueToText;
+    gParamsExt.text_to_value = clapParamTextToValue;
+    gParamsExt.flush = clapParamFlush;
 
-  gParamsExt.count = clapParamCount;
-  gParamsExt.get_info = clapParamGetInfo;
-  gParamsExt.get_value = clapParamGetValue;
-  gParamsExt.value_to_text = clapParamValueToText;
-  gParamsExt.text_to_value = clapParamTextToValue;
-  gParamsExt.flush = clapParamFlush;
+    gAudioPortsExt.count = clapAudioPortCount;
+    gAudioPortsExt.get = clapAudioPortGet;
 
-  gAudioPortsExt.count = clapAudioPortCount;
-  gAudioPortsExt.get = clapAudioPortGet;
-
-  gFactory.get_plugin_count = clapPluginCount;
-  gFactory.get_plugin_descriptor = clapPluginDescriptor;
-  gFactory.create_plugin = clapCreatePlugin;
+    gFactory.get_plugin_count = clapPluginCount;
+    gFactory.get_plugin_descriptor = clapPluginDescriptor;
+    gFactory.create_plugin = clapCreatePlugin;
+  });
 }
 
 } // namespace volumlinux

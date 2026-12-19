@@ -242,6 +242,13 @@ TEST_CASE("An entry name that escapes the archive root is refused on write and o
   CHECK(BuildArchive({{"payload/a/../../../b.nam", "x"}}).empty());
   CHECK_FALSE(BuildArchive({{"payload/amps/ok.nam", "x"}}).empty());
 
+  const std::string nulName("payload/ir/bad\0.wav", 19);
+  CHECK(BuildArchive({{nulName, "x"}}).empty());
+  std::string nulBlob = BuildArchive({{"payload/ir/good.wav", "x"}});
+  REQUIRE_FALSE(nulBlob.empty());
+  ReplaceAllSameSize(nulBlob, "payload/ir/good.wav", nulName);
+  CHECK_FALSE(ParseArchive(nulBlob).ok);
+
   // Hand-built archive whose central directory names a traversing path: a Pack
   // from a hostile source, which the reader has to refuse on its own.
   std::string blob = BuildArchive({{"payload/amps/ok.nam", "x"}});
@@ -2977,3 +2984,104 @@ TEST_CASE("F-102 the Dual Amp sidecar is staged before the library commit")
     CHECK_FALSE(std::filesystem::exists(sidecar.path));
   }
 }
+
+TEST_CASE("Legacy payload recovery never removes the destination before a readable copy")
+{
+  const auto base = TestBase("legacy-copy-preserves-destination");
+  const auto source = base / "source.nam";
+  const auto destination = base / "amps" / "destination.nam";
+  REQUIRE(WriteWholeFile(destination, "original"));
+
+  CHECK_FALSE(detail::CopyPayloadFile(base / "missing.nam", destination));
+  std::string bytes;
+  REQUIRE(ReadWholeFile(destination, bytes));
+  CHECK(bytes == "original");
+
+  REQUIRE(WriteWholeFile(source, "recovered"));
+  CHECK(detail::CopyPayloadFile(source, destination));
+  REQUIRE(ReadWholeFile(destination, bytes));
+  CHECK(bytes == "recovered");
+}
+
+TEST_CASE("Recovery removes published orphans after a catalog-only Add commit")
+{
+  Library sender("recovery-add-orphan-sender", "sender");
+  Library receiver("recovery-add-orphan-receiver", "receiver");
+  sender.store.SetMidiSlot(1, "amp_one", "preset_one");
+  REQUIRE(sender.store.Save());
+  receiver.store.SetMidiSlot(2, "amp_one", "preset_one");
+  REQUIRE(receiver.store.Save());
+  const auto pack = PackFrom(sender, EverythingPlan(sender.store.reg()));
+  REQUIRE(pack.ok);
+  REQUIRE_FALSE(pack.files.empty());
+
+  ImportTestHooks interrupt;
+  interrupt.interruptAfterCatalogSave = true;
+  const auto interrupted = ApplyPack(receiver.store, pack, ImportVerb::Add, false, false, {}, 4000, &interrupt);
+  CHECK_FALSE(interrupted.ok);
+  CHECK(interrupted.libraryCommitted);
+  for (const auto& file : pack.files)
+    REQUIRE(std::filesystem::exists(receiver.store.ResolveStored(file.first)));
+
+  std::vector<std::string> notices;
+  REQUIRE(detail::RecoverInterruptedImport(receiver.store, receiver.base / ".volumpack-stage",
+                                           receiver.base / ".volumpack-rollback",
+                                           receiver.base / "volum-content.json.packbak", notices));
+
+  for (const auto& file : pack.files)
+    CHECK_FALSE(std::filesystem::exists(receiver.store.ResolveStored(file.first)));
+  CHECK(std::filesystem::exists(receiver.store.ResolveStored(receiver.ampStoredPath)));
+  CHECK(std::filesystem::exists(receiver.base / "volum-content.json.packbak"));
+  CHECK(receiver.store.reg().midiSoundMap.count(1) == 1);
+  CHECK(receiver.store.reg().midiSoundMap.count(2) == 0);
+}
+
+TEST_CASE("Recovery preserves a payload referenced only by a valid backup")
+{
+  Library receiver("recovery-uncommitted-backup", "receiver");
+  const auto backup = receiver.base / "volum-content.json.packbak";
+  REQUIRE(WriteWholeFile(backup, volum::content::RegistryToJson(receiver.store.reg()).dump(2)));
+
+  receiver.store.reg().amps.clear();
+  receiver.store.reg().presetBanks.clear();
+  REQUIRE(receiver.store.Save());
+  REQUIRE(std::filesystem::exists(receiver.store.ResolveStored(receiver.ampStoredPath)));
+
+  const auto orphanRel = std::string("amps/recovery-orphan.nam");
+  const auto orphan = receiver.store.ResolveStored(orphanRel);
+  REQUIRE(WriteWholeFile(orphan, "orphan"));
+  const auto transaction = receiver.base / ".volumpack-stage" / "manual-transaction";
+  REQUIRE(WriteWholeFile(transaction / "transaction.json",
+                         nlohmann::json({receiver.ampStoredPath, orphanRel}).dump()));
+
+  std::vector<std::string> notices;
+  REQUIRE(detail::RecoverTransaction(receiver.store, transaction, backup, notices));
+  CHECK(std::filesystem::exists(receiver.store.ResolveStored(receiver.ampStoredPath)));
+  CHECK_FALSE(std::filesystem::exists(orphan));
+  CHECK_FALSE(std::filesystem::exists(transaction));
+}
+
+#if !defined(_WIN32)
+TEST_CASE("A symlinked Pack staging directory is refused before any write")
+{
+  Library sender("stage-symlink-sender", "sender");
+  Library receiver("stage-symlink-receiver", "receiver");
+  const auto pack = PackFrom(sender, EverythingPlan(sender.store.reg()));
+  REQUIRE(pack.ok);
+  const auto outside = receiver.base.parent_path() / (receiver.base.filename().string() + "-outside");
+  std::error_code ec;
+  std::filesystem::remove_all(outside, ec);
+  std::filesystem::create_directories(outside, ec);
+  REQUIRE_FALSE(ec);
+  std::filesystem::create_directory_symlink(outside, receiver.base / ".volumpack-stage", ec);
+  REQUIRE_FALSE(ec);
+  const std::string before = volum::content::RegistryToJson(receiver.store.reg()).dump();
+
+  const auto result = ApplyPack(receiver.store, pack, ImportVerb::Overwrite, false, true);
+  CHECK_FALSE(result.ok);
+  CHECK_FALSE(result.libraryCommitted);
+  CHECK(volum::content::RegistryToJson(receiver.store.reg()).dump() == before);
+  CHECK(std::filesystem::is_empty(outside));
+  std::filesystem::remove_all(outside, ec);
+}
+#endif

@@ -22,7 +22,9 @@ itself and the doctest suite runs with zero tolerated failures (details under "T
 gates on Linux CI now" and "The test suite gates the branch now"). On top of v24 this
 build carries one crash fix the sanitizer probe caught - the amp-name display helper
 used to hand out a pointer into a freed snapshot (audio untouched, the golden DSP
-hashes are v24's) - and quieter CI plumbing.
+hashes are v24's) - quieter CI plumbing, and a **production-hardening pass** over state
+restore, the content store, Pack transactions and the Linux wrappers (details under
+"The hardening pass" below; the suite that gates it is at 1506 cases, none tolerated).
 
 v24 added what a full pass over both repositories (this one and the iPlug 2 fork)
 turned up, none of it audible on a single editor but all of it real with two open or a
@@ -102,7 +104,7 @@ Until this release the doctest suite that grew with the port never ran on `volum
 in CI: `ci.yml` covers `dev`, `main` and `release/**` only, on Windows and macOS legs, so
 every Linux-only regression reached a tag unnoticed. The `Linux AppImage` workflow gains a
 `doctest` job that builds the suite in the same gcc-12 container that publishes these
-binaries and runs all 1486 cases through `NeuralAmpModeler/scripts/run-tests-linux.sh` (the
+binaries and runs all 1506 cases through `NeuralAmpModeler/scripts/run-tests-linux.sh` (the
 count has grown with the port - the IR library's batch delete, reorder and confirm copy
 are covered).
 The script tolerates exactly the cases listed in
@@ -155,7 +157,61 @@ temporary can die. Audio is untouched: the golden DSP hashes are v24's.
 The CI plumbing got quieter too: the packaging job's 200 MB apt install retries with a
 fresh index when Ubuntu's security mirror rotates a package mid-fetch (it 404'd the job
 twice in a row), and a failing probe prints its whole sanitizer report instead of a
-15-line tail that could cut the error and its stack away.
+15-line tail that could cut the error and its stack away. The tag's doctest leg also
+closed one gap a PR cannot see (it only runs on a tag): two cleanup-failure cases
+staged their hostile filesystem with mode bits, which the root container ignores, and
+now drive a deterministic store seam instead - same retry semantics, every runner.
+
+## The hardening pass
+
+A dedicated pass (recorded in `audit-notes/mistral5/production-hardening.md`, delivered
+by [PR #51](https://github.com/dmos42/VoLum/pull/51)) attacked the four places where
+VoLum keeps state it cannot afford to lose or misapply. No DSP algorithm, amp voicing,
+effect tuning or bundled capture was touched: the golden hashes are v24's.
+
+- **A truncated or corrupt chunk no longer applies partial state.** Restore validates
+  the complete VoLum tail - sentinel, length, short reads, invalid JSON - before
+  applying config or scenes, keeps the legitimate no-tail path of older upstream NAM
+  chunks, and no longer "rolls back" by re-serializing live state (which could apply
+  pending changes instead of restoring the snapshot).
+- **The content store merges without eating edits.** IDs carry 128 random bits;
+  three-way merges preserve row reordering and a first calibration whose trim is zero;
+  an unknown disk state fails closed instead of reading as "absent"; stored paths reject
+  NUL bytes, canonical and symlink escapes; import copies and migration backups never
+  clobber an existing payload; a cleanup failure after a durable commit no longer rolls
+  back live memory as though the catalog write had failed (the UI now distinguishes
+  "catalog not saved" from "catalog saved; cleanup will be retried").
+- **Manage-panel actions hit the row they mean.** Rows snapshot `{name, id}` together,
+  IR shaping popups resolve by stable ID so reordering cannot retarget an open editor
+  onto a neighbouring IR, add/update return the ID-resolved row after the merge instead
+  of assuming "last" or "unmoved", and PLAY assign/clear/insert/swap roll back only
+  when the catalog commit itself failed.
+- **Pack transactions keep data.** Staging resolves through the confined path validator
+  (a symlinked staging directory is refused before writing); export and import stop on
+  an unreadable library instead of shipping stale data or importing over it; recovery
+  preserves every payload referenced by the live registry or a valid backup, and a
+  corrupt backup conserves rather than deletes; legacy rollback copies the source and
+  atomically replaces the destination instead of removing the current payload first; a
+  failed cleanup leaves the journal available for a retry.
+- **The Linux wrappers stopped trusting their hosts.** Startup follows
+  `setupProcessing -> setActive -> setProcessing` and shutdown reverses it with checked
+  results; rates, block sizes, channel counts and required interfaces are validated;
+  CLAP events must carry the core event space and a size that fits their concrete type,
+  values must be finite and normalized, the plugin object is destroyed with its
+  instance instead of leaked, and state streams reject oversized or failing I/O; LV2
+  requires a complete URID map, renders silence for missing audio ports, uses parameter
+  defaults for disconnected controls, and checks every declared sequence/event size
+  before reading; `volum-wrapper-check` fails when processing returns an error instead
+  of hashing an empty render as success.
+
+The suite that gates all of it grew to 1506 cases (wrapper source guards, chunk-tail
+probes, merge and recovery coverage, and the UI regressions for the ID-resolved rows),
+still with an empty tolerated-failures list; the ASan/UBSan leg runs the e2e probe
+against the hardened restore path.
+
+This release is **not** a production-readiness certification - real-host/DAW runs and
+the full platform matrices remain open - but every defect the pass found is fixed here
+rather than documented.
 
 ## The fork gates on Linux CI now
 
@@ -180,7 +236,7 @@ Two pins keep the ubuntu runners honest, the same way clang-format is pinned to 
 - **The formatting job was already pinned** to the clang-format 18.1.8 the tree is
   formatted with.
 
-The suite itself is at 1486 cases, none tolerated: the stale Windows-chrome needle is
+The suite itself is at 1506 cases, none tolerated: the stale Windows-chrome needle is
 fixed (see "The test suite gates the branch now" above), and the two TEST_CASEs that
 pinned the deleted Windows/macOS CI jobs went with them. Two IR refinements from the
 same review round: reordering goes through `MoveIRById`, which re-resolves the row at

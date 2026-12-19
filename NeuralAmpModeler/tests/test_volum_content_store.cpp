@@ -51,6 +51,8 @@ TEST_CASE("MintId returns prefixed, unique opaque ids")
   const std::string b = MintId(r, "ir");
   CHECK(a.rfind("amp_", 0) == 0);
   CHECK(b.rfind("ir_", 0) == 0);
+  CHECK(a.size() == 4 + 32);
+  CHECK(b.size() == 3 + 32);
   CHECK(a != b);
 
   IRItem item;
@@ -948,6 +950,7 @@ TEST_CASE("A stored path that escapes the content directory resolves to nothing"
 #endif
   CHECK(store.ResolveStored("/etc/passwd").empty());
   CHECK(store.ResolveStored("").empty());
+  CHECK(store.ResolveStored(std::string("ir/bad\0.wav", 11)).empty());
 
   // Every payload lives in a subdirectory of the library, so an entry that names a
   // directory instead of a file is not a payload. It matters because remove()
@@ -959,11 +962,15 @@ TEST_CASE("A stored path that escapes the content directory resolves to nothing"
   CHECK(store.ResolveStored("ir").empty());
   CHECK(store.ResolveStored("ir/").empty());
   CHECK(store.ResolveStored("./ir/ir_x__cab.wav").empty());
+  std::filesystem::create_directories(base / "ir" / "directory.wav");
+  CHECK(store.ResolveStored("ir/directory.wav").empty());
 
   // Genuine library-relative paths still resolve, under the base.
   const auto ok = store.ResolveStored("ir/ir_x__cab.wav");
   REQUIRE_FALSE(ok.empty());
-  CHECK(ok == base / "ir" / "ir_x__cab.wav");
+  std::error_code ec;
+  CHECK(ok == std::filesystem::weakly_canonical(std::filesystem::absolute(base), ec) / "ir" / "ir_x__cab.wav");
+  CHECK_FALSE(ec);
 }
 
 TEST_CASE("Deleting an entry whose path escapes the library leaves the outside file alone")
@@ -1495,6 +1502,9 @@ TEST_CASE("An unreadable library is never overwritten, and the failure is visibl
   CHECK(store.RegistryUnreadable());
 
   store.reg().irs.push_back({"ir_doomed", "Doomed", "ir/doomed.wav"});
+  CHECK_FALSE(store.EnsureLoaded());
+  REQUIRE(store.reg().irs.size() == 1);
+  CHECK(store.reg().irs[0].id == "ir_doomed");
   CHECK_FALSE(store.Save());
   CHECK(store.TakeWriteFailure());
   CHECK(std::filesystem::is_directory(store.RegistryPath())); // untouched
@@ -1812,3 +1822,187 @@ TEST_CASE("The registry writes back only the pre-1.3.0 scenes it was read with")
   REQUIRE(migrated.legacyCustomScenes.count("amp_a") == 1);
   CHECK(migrated.legacyCustomScenes.at("amp_a").outputLevel == doctest::Approx(-3.0));
 }
+
+TEST_CASE("Saving persists an IR reorder instead of dropping it during the merge")
+{
+  const auto base = TestBase("save-preserves-ir-order");
+  ContentStore store(base);
+  store.reg().irs.push_back({"ir_a", "A", "ir/a.wav"});
+  store.reg().irs.push_back({"ir_b", "B", "ir/b.wav"});
+  REQUIRE(store.Save());
+
+  std::swap(store.reg().irs[0], store.reg().irs[1]);
+  REQUIRE(store.Save());
+
+  ContentStore reloaded(base);
+  REQUIRE(reloaded.Load());
+  REQUIRE(reloaded.reg().irs.size() == 2);
+  CHECK(reloaded.reg().irs[0].id == "ir_b");
+  CHECK(reloaded.reg().irs[1].id == "ir_a");
+}
+
+TEST_CASE("Saving persists the first IR trim calibration even when the value is zero")
+{
+  const auto base = TestBase("save-ir-calibration-only");
+  ContentStore store(base);
+  store.reg().irs.push_back({"ir_a", "A", "ir/a.wav"});
+  REQUIRE(store.Save());
+  REQUIRE_FALSE(store.reg().irs[0].trimCalibrated);
+
+  store.reg().irs[0].trimCalibrated = true;
+  REQUIRE(store.Save());
+
+  ContentStore reloaded(base);
+  REQUIRE(reloaded.Load());
+  REQUIRE(reloaded.reg().irs.size() == 1);
+  CHECK(reloaded.reg().irs[0].trimCalibrated);
+  CHECK(reloaded.reg().irs[0].trimDb == doctest::Approx(0.0));
+  CHECK(RegistryToJson(reloaded.reg())["irLibrary"][0].contains("trimDb"));
+}
+
+TEST_CASE("A clean store refreshes a sibling writer's catalog on ensure and on a no-op save")
+{
+  const auto base = TestBase("clean-store-refreshes-disk");
+  ContentStore first(base);
+  ContentStore second(base);
+  REQUIRE(first.Load());
+  REQUIRE(second.Load());
+
+  first.reg().irs.push_back({"ir_a", "A", "ir/a.wav"});
+  REQUIRE(first.Save());
+  REQUIRE(second.EnsureLoaded());
+  REQUIRE(second.reg().irs.size() == 1);
+  CHECK(second.reg().irs[0].id == "ir_a");
+
+  first.reg().irs.push_back({"ir_b", "B", "ir/b.wav"});
+  REQUIRE(first.Save());
+  REQUIRE(second.Save());
+  REQUIRE(second.reg().irs.size() == 2);
+  CHECK(second.reg().irs[1].id == "ir_b");
+}
+
+TEST_CASE("A redundant separator cannot make a surviving payload look unreferenced")
+{
+  const auto base = TestBase("delete-double-slash-alias");
+  const auto src = WriteSrc(base / "incoming", "cab.wav", "RIFFfake");
+  ContentStore store(base);
+  const std::string rel = store.ImportFileCopy(src, "ir", "ir_shared");
+  REQUIRE_FALSE(rel.empty());
+  const std::string leaf = std::filesystem::path(rel).filename().string();
+
+  store.reg().irs.push_back({"ir_doomed", "Doomed", rel});
+  store.reg().irs.push_back({"ir_survivor", "Survivor", "ir//" + leaf});
+  REQUIRE(store.Save());
+  store.RemoveIR("ir_doomed");
+  REQUIRE(store.Save());
+
+  REQUIRE(store.reg().irs.size() == 1);
+  CHECK(std::filesystem::exists(base / "ir" / leaf));
+}
+
+#if !defined(_WIN32)
+TEST_CASE("A symlinked payload directory cannot read import or delete outside the library")
+{
+  const auto base = TestBase("stored-path-symlink");
+  const auto outside = base.parent_path() / (base.filename().string() + "-outside");
+  std::error_code ec;
+  std::filesystem::remove_all(outside, ec);
+  const auto sentinel = WriteSrc(outside, "sentinel.wav", "precious");
+  const auto source = WriteSrc(outside, "source.wav", "must not be copied");
+  std::filesystem::create_directory_symlink(outside, base / "ir", ec);
+  REQUIRE_FALSE(ec);
+
+  ContentStore store(base);
+  CHECK(store.ResolveStored("ir/sentinel.wav").empty());
+  CHECK(store.ImportFileCopy(source, "ir", "ir_escape").empty());
+  CHECK_FALSE(std::filesystem::exists(outside / ("ir_escape__" + source.filename().string())));
+
+  store.reg().irs.push_back({"ir_evil", "Evil", "ir/sentinel.wav"});
+  REQUIRE(store.Save());
+  store.RemoveIR("ir_evil");
+  REQUIRE(store.Save());
+  CHECK(std::filesystem::exists(sentinel));
+  std::filesystem::remove_all(outside, ec);
+}
+
+TEST_CASE("A payload removal failure is reported and retried after the catalog commit")
+{
+  const auto base = TestBase("delete-retry-after-commit");
+  const auto src = WriteSrc(base / "incoming", "cab.wav", "RIFFfake");
+  ContentStore store(base);
+  const std::string rel = store.ImportFileCopy(src, "ir", "ir_retry");
+  REQUIRE_FALSE(rel.empty());
+  store.reg().irs.push_back({"ir_retry", "Retry", rel});
+  REQUIRE(store.Save());
+
+  const auto payload = store.ResolveStored(rel);
+  REQUIRE_FALSE(payload.empty());
+  // Permission staging cannot stop root (the CI container runs as root, and the
+  // mode bits mean nothing to it); the removal failure goes through the store's
+  // test seam instead, which fires exactly once - the retry below then proceeds.
+  store.SetTestDeleteFailureOnce(rel);
+  store.RemoveIR("ir_retry");
+  CHECK_FALSE(store.Save());
+  CHECK(store.LastWriteCommitted());
+  CHECK(store.TakeWriteFailure());
+  CHECK(std::filesystem::exists(payload));
+
+  ContentStore committed(base);
+  REQUIRE(committed.Load());
+  CHECK(committed.reg().irs.empty());
+
+  REQUIRE(store.Save());
+  CHECK_FALSE(std::filesystem::exists(payload));
+}
+#endif
+
+TEST_CASE("A registry entry naming a directory never deletes that directory")
+{
+  const auto base = TestBase("delete-directory-payload");
+  const auto directory = base / "ir" / "empty.wav";
+  std::filesystem::create_directories(directory);
+  ContentStore store(base);
+  store.reg().irs.push_back({"ir_directory", "Directory", "ir/empty.wav"});
+  REQUIRE(store.Save());
+  CHECK(store.ResolveStored("ir/empty.wav").empty());
+
+  store.RemoveIR("ir_directory");
+  REQUIRE(store.Save());
+  CHECK(std::filesystem::is_directory(directory));
+}
+
+#if !defined(_WIN32)
+TEST_CASE("MIDI prefill does not roll back a catalog commit after a cleanup failure")
+{
+  const auto base = TestBase("prefill-commit-cleanup-failure");
+  ContentStore store(base);
+  const auto src = WriteSrc(base / "incoming", "cab.wav", "RIFFfake");
+  const std::string rel = store.ImportFileCopy(src, "ir", "ir_prefill");
+  REQUIRE_FALSE(rel.empty());
+  store.reg().irs.push_back({"ir_prefill", "Prefill", rel});
+  auto oldRegistry = RegistryToJson(store.reg());
+  oldRegistry.erase("midiSoundMap");
+  std::ofstream(store.RegistryPath(), std::ios::binary) << oldRegistry.dump();
+  REQUIRE(store.Load());
+  REQUIRE_FALSE(store.reg().hasMidiSoundMap);
+
+  store.RemoveIR("ir_prefill");
+  std::error_code ec;
+  std::filesystem::remove(store.RegistryPath(), ec);
+  REQUIRE_FALSE(ec);
+  // Same root-proof staging as the delete-retry test: the seam fails the pending
+  // payload removal once, so the prefill's commit survives its cleanup failure.
+  store.SetTestDeleteFailureOnce(rel);
+  const std::map<int, MidiSoundAssignment> sounds{{1, {"factory:0", "factory:0:v1"}}};
+  CHECK_FALSE(store.PrefillMidiSoundMapOnce(sounds));
+  CHECK(store.LastWriteCommitted());
+  CHECK(store.reg().midiSoundMap.count(1) == 1);
+  CHECK(store.reg().hasMidiSoundMap);
+
+  ContentStore committed(base);
+  REQUIRE(committed.Load());
+  CHECK(committed.reg().midiSoundMap.count(1) == 1);
+  REQUIRE(store.Save());
+  CHECK_FALSE(std::filesystem::exists(store.ResolveStored(rel)));
+}
+#endif
