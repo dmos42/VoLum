@@ -1937,8 +1937,10 @@ TEST_CASE("A payload removal failure is reported and retried after the catalog c
 
   const auto payload = store.ResolveStored(rel);
   REQUIRE_FALSE(payload.empty());
-  std::filesystem::permissions(base / "ir", std::filesystem::perms::owner_read | std::filesystem::perms::owner_exec,
-                               std::filesystem::perm_options::replace);
+  // Permission staging cannot stop root (the CI container runs as root, and the
+  // mode bits mean nothing to it); the removal failure goes through the store's
+  // test seam instead, which fires exactly once - the retry below then proceeds.
+  store.SetTestDeleteFailureOnce(rel);
   store.RemoveIR("ir_retry");
   CHECK_FALSE(store.Save());
   CHECK(store.LastWriteCommitted());
@@ -1949,8 +1951,6 @@ TEST_CASE("A payload removal failure is reported and retried after the catalog c
   REQUIRE(committed.Load());
   CHECK(committed.reg().irs.empty());
 
-  std::filesystem::permissions(base / "ir", std::filesystem::perms::owner_all,
-                               std::filesystem::perm_options::replace);
   REQUIRE(store.Save());
   CHECK_FALSE(std::filesystem::exists(payload));
 }
@@ -1990,8 +1990,9 @@ TEST_CASE("MIDI prefill does not roll back a catalog commit after a cleanup fail
   std::error_code ec;
   std::filesystem::remove(store.RegistryPath(), ec);
   REQUIRE_FALSE(ec);
-  std::filesystem::permissions(base / "ir", std::filesystem::perms::owner_read | std::filesystem::perms::owner_exec,
-                               std::filesystem::perm_options::replace);
+  // Same root-proof staging as the delete-retry test: the seam fails the pending
+  // payload removal once, so the prefill's commit survives its cleanup failure.
+  store.SetTestDeleteFailureOnce(rel);
   const std::map<int, MidiSoundAssignment> sounds{{1, {"factory:0", "factory:0:v1"}}};
   CHECK_FALSE(store.PrefillMidiSoundMapOnce(sounds));
   CHECK(store.LastWriteCommitted());
@@ -2001,8 +2002,6 @@ TEST_CASE("MIDI prefill does not roll back a catalog commit after a cleanup fail
   ContentStore committed(base);
   REQUIRE(committed.Load());
   CHECK(committed.reg().midiSoundMap.count(1) == 1);
-  std::filesystem::permissions(base / "ir", std::filesystem::perms::owner_all,
-                               std::filesystem::perm_options::replace);
   REQUIRE(store.Save());
   CHECK_FALSE(std::filesystem::exists(store.ResolveStored(rel)));
 }

@@ -2009,6 +2009,14 @@ public:
     mPendingFileDeletes.push_back(relPath);
   }
 
+  // Test seam: make the next flush of this rel path report failure, standing in
+  // for a filesystem error, and clear itself. Permission staging cannot do that
+  // job - root (the CI container) ignores the mode bits, so remove() succeeds on
+  // a read-only directory - and a swapped-in directory would resolve empty and be
+  // skipped silently, never failing. A deterministic seam keeps the
+  // cleanup-failed-after-commit path covered on every runner.
+  void SetTestDeleteFailureOnce(const std::string& relPath) { mTestDeleteFailure = relPath; }
+
   // A Pack backup keeps the pre-import registry usable. Reset may remove those
   // rows from the live registry, but their payload deletes must wait until a
   // later successful import supersedes that backup.
@@ -2325,6 +2333,13 @@ private:
     {
       if (RegistryReferences(relPath))
         continue;
+      if (!mTestDeleteFailure.empty() && relPath == mTestDeleteFailure)
+      {
+        mTestDeleteFailure.clear();
+        completed = false;
+        remaining.push_back(relPath);
+        continue;
+      }
       const auto resolved = ResolveStored(relPath);
       if (resolved.empty())
         continue;
@@ -2402,6 +2417,7 @@ private:
   bool mLastWriteCommitted = false;
   std::string mCorruptRecoveryNotice;
   std::vector<std::string> mPendingFileDeletes;
+  std::string mTestDeleteFailure;
 };
 
 // Process-wide content store. The custom-content library (amps / IRs / pedals /
