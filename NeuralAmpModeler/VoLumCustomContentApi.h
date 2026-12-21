@@ -224,7 +224,10 @@ inline int UpdateCustomAmp(int idx, const CustomAmp& amp)
   while (clashesWithOther(unique))
     unique = base + " " + std::to_string(suffix++);
   a.name = unique;
-  a.art = ((a.art % kNumCustomArts) + kNumCustomArts) % kNumCustomArts;
+  // Preserve non-negative future art IDs across unrelated edits (e.g. renames);
+  // draw boundaries normalize via positive modulo kNumCustomArts.
+  if (a.art < 0)
+    a.art = ((a.art % kNumCustomArts) + kNumCustomArts) % kNumCustomArts;
   CustomAmp previous = reg.amps[(size_t)idx];
   const std::string id = a.id;
   for (const auto& oldFile : previous.files)
