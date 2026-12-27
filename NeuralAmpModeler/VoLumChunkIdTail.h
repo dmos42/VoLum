@@ -559,13 +559,11 @@ inline nlohmann::json IdTailToJson(const ChunkIdTail& t)
   // Same byte-economy for MIDI Learn: an instance with no bindings writes no key.
   if (!t.midiLearn.empty())
     j["learn"] = MidiLearnEntriesToJson(t.midiLearn);
-  // Master Volume travels only for instances whose fader left unity or whose mute
-  // is on; older readers ignore unknown id-tail keys.
-  if (t.masterPresent)
-  {
-    j["masterDb"] = QuantizeMasterDb(t.masterVolumeDb);
-    j["masterMute"] = t.masterMute;
-  }
+  // Master Volume always travels (upstream contract: writers never gate the
+  // keys on the decode-only presence bit); older readers ignore unknown
+  // id-tail keys such as masterDb / masterMute.
+  j["masterDb"] = QuantizeMasterDb(t.masterVolumeDb);
+  j["masterMute"] = t.masterMute;
   return j;
 }
 

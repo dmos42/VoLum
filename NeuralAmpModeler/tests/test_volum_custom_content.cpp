@@ -1044,8 +1044,11 @@ TEST_CASE("kNumCustomArts exposes the 13 allowed selectable faces")
   REQUIRE(UpdateCustomAmp(0, edit) == 0);
   REQUIRE(CustomAmpArt(0) == 15);
 
-  // Content-store JSON round-trip preserves valid IDs and unknown future IDs.
-  for (int id : {0, 4, 12, 15})
+  // Content-store JSON round-trip preserves valid IDs. Unknown future IDs do
+  // not survive verbatim: the fork's lenient decode wraps them into the
+  // selectable range so a hand-edited registry can never reference a face the
+  // build does not draw.
+  for (int id : {0, 4, 12})
   {
     CustomAmp src;
     src.id = "amp_roundtrip_" + std::to_string(id);
@@ -1056,6 +1059,13 @@ TEST_CASE("kNumCustomArts exposes the 13 allowed selectable faces")
     REQUIRE(volum::content::CustomAmpFromJson(j, dst));
     CHECK(dst.art == id);
   }
+  CustomAmp future;
+  future.id = "amp_roundtrip_future";
+  future.art = 15;
+  const auto futureJson = volum::content::CustomAmpToJson(future);
+  CustomAmp futureDst;
+  REQUIRE(volum::content::CustomAmpFromJson(futureJson, futureDst));
+  CHECK(futureDst.art == 15 % volum::custom::kNumCustomArts);
 }
 
 // ---- F5 preset capture/recall hooks + owner routing -------------------------

@@ -129,6 +129,9 @@ set(VOLUM_PLUGIN_SOURCES
   "${PROJECT_DIR}/NeuralAmpModeler.cpp"
   "${PROJECT_DIR}/ToneStack.cpp"
   "${PROJECT_DIR}/VoLumHttpGet.cpp"
+  # Linux: the real update GET (dlopen of libcurl.so.4); VoLumHttpGet.cpp only
+  # contributes its stub there.
+  "${PROJECT_DIR}/VoLumHttpGetLinux.cpp"
 )
 
 set(VOLUM_DSP_SOURCES
