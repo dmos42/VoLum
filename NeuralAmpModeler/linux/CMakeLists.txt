@@ -466,6 +466,11 @@ else()
   if(VOLUM_BUILD_APP)
     volum_configure_alsa_host(volum-app volum-app.cpp)
     target_sources(volum-app PRIVATE "${CMAKE_CURRENT_LIST_DIR}/tools/app-support.cpp")
+    # Process-wide startup policy for the standalone only (never the plugin, which
+    # lives in a host DAW process): Mesa llvmpipe defaults to one render thread so a
+    # software-GL desktop cannot starve the SCHED_FIFO audio thread (upstream 1.4.0).
+    target_sources(volum-app PRIVATE "${REPO_ROOT}/NeuralAmpModeler/projects/linux/VoLumLinuxAppInit.cpp")
+    target_include_directories(volum-app PRIVATE "${PROJECT_DIR}")
   endif()
 endif()
 
