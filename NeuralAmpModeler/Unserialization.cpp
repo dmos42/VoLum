@@ -630,7 +630,17 @@ int NeuralAmpModeler::_UnserializeStateWithKnownVersion(const iplug::IByteChunk&
     return -1;
   }
 
-  _UnserializeApplyConfig(config);
+  bool configApplied = false;
+  // Master Volume / Mute sit past the frozen param prefix and travel only in
+  // id-tail JSON; reset to unity unmuted before the tail applies its values so a
+  // legacy chunk never inherits stale attenuation or mute from a previous
+  // instance state. This fork's hardened restore validates the tail BEFORE it
+  // applies anything, so the reset waits for the same gate - a rejected chunk
+  // leaves the instance exactly as it was, master fader included.
+  const auto ResetMasterVolumeParams = [this]() {
+    GetParam(kMasterVolume)->Set(volum::kMasterVolumeDefaultDb);
+    GetParam(kMasterMute)->Set(0.0);
+  };
 
   // VoLum: per-amp settings tail after serialized params (v0.7.15+ and VoLum 0.1.x)
   if (volum::ChunkUses0700SerializedConfig(version) || volum::ChunkUses0600SerializedConfig(version)
@@ -648,11 +658,11 @@ int NeuralAmpModeler::_UnserializeStateWithKnownVersion(const iplug::IByteChunk&
     // lock flags, and the instance kept running with them and saved them back out -
     // although this function reported the load as failed.
     //
-    // Rejecting outright is not an option here: ChunkUses0715SerializedConfig also
-    // matches upstream NAM 0.7.15+ projects, which have no VoLum tail at all, so a
-    // short read is a legitimate outcome for them. Leaving the members untouched
-    // gives those chunks what they had before (a fresh instance is at its defaults
-    // anyway) without letting a truncated VoLum chunk overwrite anything.
+    // ChunkUses0715SerializedConfig also matches upstream NAM 0.7.15+ projects,
+    // which have no VoLum tail at all, so failure to read a selection is a
+    // legitimate outcome for them. Once a selection was read, however, a short
+    // read inside its per-amp tail is corruption and rejects the whole restore
+    // before either the config or the scenes are applied.
     volum::VoLumChunkSelection selection;
     const int selectionEnd = volum::GetVoLumChunkSelection(chunk, pos, selection);
     const bool haveSelection = selectionEnd >= 0;
@@ -715,6 +725,32 @@ int NeuralAmpModeler::_UnserializeStateWithKnownVersion(const iplug::IByteChunk&
     }
 
     const bool perAmpTailComplete = haveSelection && pos >= 0;
+    if (haveSelection && !perAmpTailComplete)
+    {
+      VOLUM_LOG("state", "chunk written by version " + versionStr
+                           + " is truncated inside the per-amp tail; rejecting the restore");
+      return -1;
+    }
+
+    // VoLum 1.2.0 id tail (sentinel-probed; absent on <=1.1.0 chunks). Restores
+    // the per-amp custom IR cab + custom support refs into the scenes BEFORE
+    // _VolumRestoreFromSettings so the active amp's IR/support resolve on load.
+    volum::ChunkIdTail idTail;
+    int idTailPos = pos;
+    // There is no id tail behind a tail that did not read: probing from a negative
+    // position would search the chunk from the wrong offset.
+    bool idTailMalformed = false;
+    const bool haveIdTail = perAmpTailComplete
+                            && volum::TryGetChunkIdTail(chunk, pos, chunk.Size(), idTail, &idTailPos, &idTailMalformed);
+    if (idTailMalformed)
+    {
+      VOLUM_LOG("state", "chunk written by version " + versionStr + " has a damaged id tail; rejecting the restore");
+      return -1;
+    }
+
+    _UnserializeApplyConfig(config);
+    configApplied = true;
+    ResetMasterVolumeParams();
     if (perAmpTailComplete)
     {
       mVolumAmpIdx = selection.ampIdx;
@@ -726,21 +762,7 @@ int NeuralAmpModeler::_UnserializeStateWithKnownVersion(const iplug::IByteChunk&
       mVolumLiveLockedPre = pendingLockedPre;
       mVolumLiveLockedPost = pendingLockedPost;
     }
-    else if (haveSelection)
-    {
-      VOLUM_LOG("state", "chunk written by version " + versionStr
-                           + " is truncated inside the per-amp tail; keeping the current per-amp scenes");
-    }
 
-    // VoLum 1.2.0 id tail (sentinel-probed; absent on <=1.1.0 chunks). Restores
-    // the per-amp custom IR cab + custom support refs into the scenes BEFORE
-    // _VolumRestoreFromSettings so the active amp's IR/support resolve on load.
-    volum::ChunkIdTail idTail;
-    int idTailPos = pos;
-    // There is no id tail behind a tail that did not read: probing from a negative
-    // position would search the chunk from the wrong offset.
-    const bool haveIdTail =
-      perAmpTailComplete && volum::TryGetChunkIdTail(chunk, pos, chunk.Size(), idTail, &idTailPos);
     if (haveIdTail)
     {
       pos = idTailPos;
@@ -814,6 +836,11 @@ int NeuralAmpModeler::_UnserializeStateWithKnownVersion(const iplug::IByteChunk&
       // authoritative and clears scenes left over in this instance.
       if (idTail.customScenesPresent)
         mVolumCustomScenes = idTail.customScenes;
+      if (idTail.masterPresent)
+      {
+        GetParam(kMasterVolume)->Set(idTail.masterVolumeDb);
+        GetParam(kMasterMute)->Set(idTail.masterMute ? 1.0 : 0.0);
+      }
     }
 
     // Scoped rather than assigned: UnserializeState now catches exceptions instead
@@ -918,6 +945,12 @@ int NeuralAmpModeler::_UnserializeStateWithKnownVersion(const iplug::IByteChunk&
     }
   }
 
+  if (!configApplied)
+  {
+    _UnserializeApplyConfig(config);
+    ResetMasterVolumeParams();
+  }
+
   // Hosts also load state into an editor that is already open - project load with the
   // window up, undo, host preset switching - and that path never reached the applier,
   // so the cab row kept describing the state the chunk just replaced.
@@ -946,6 +979,8 @@ int NeuralAmpModeler::_UnserializeStateWithUnknownVersion(const iplug::IByteChun
     return -1;
   }
   _UnserializeApplyConfig(config);
+  GetParam(kMasterVolume)->Set(volum::kMasterVolumeDefaultDb);
+  GetParam(kMasterMute)->Set(0.0);
   // Headerless NAM-era chunks carry parameters only, so there is no per-amp rig block
   // to apply. They still authoritatively mean "no custom VoLum amp": a chunk this
   // old must not inherit volum-settings.json's machine-global custom amp.

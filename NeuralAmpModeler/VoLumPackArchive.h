@@ -18,6 +18,7 @@
 // Tests: tests/test_volum_pack.cpp.
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cstdint>
 #include <cstring>
@@ -59,19 +60,17 @@ struct ArchiveWriteTestHooks
 
 inline uint32_t Crc32(const std::string& data, uint32_t seed = 0)
 {
-  static uint32_t table[256];
-  static bool built = false;
-  if (!built)
-  {
+  static const auto table = [] {
+    std::array<uint32_t, 256> values{};
     for (uint32_t i = 0; i < 256; ++i)
     {
       uint32_t c = i;
       for (int k = 0; k < 8; ++k)
         c = (c & 1) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
-      table[i] = c;
+      values[i] = c;
     }
-    built = true;
-  }
+    return values;
+  }();
   uint32_t crc = seed ^ 0xFFFFFFFFu;
   for (unsigned char b : data)
     crc = table[(crc ^ b) & 0xFFu] ^ (crc >> 8);
@@ -125,7 +124,7 @@ inline std::string CaseFoldEntryName(std::string name)
 // entry name is the oldest way to make an unzip write outside its target.
 inline bool SafeEntryName(const std::string& name)
 {
-  if (name.empty() || name.size() > 512)
+  if (name.empty() || name.size() > 512 || name.find('\0') != std::string::npos)
     return false;
   if (name.front() == '/' || name.front() == '\\')
     return false;

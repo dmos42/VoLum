@@ -26,6 +26,15 @@ each), and the order to pick them up in. The iPlug 2 half of the port lives on
 [`dmos42/iPlug2@volum/linux-port`](https://github.com/dmos42/iPlug2/tree/volum/linux-port),
 which is what `.gitmodules` resolves.
 
+## Development audit and hardening log
+
+The 2026-12-18 production-hardening pass is documented in
+[audit-notes/mistral5/production-hardening.md](../../audit-notes/mistral5/production-hardening.md):
+findings and fixes for chunk restore, the content store, Pack recovery, and the
+VST3/CLAP/LV2 boundaries, plus exact test counts and reproduction commands. It also records
+the release gates that remain open; the targeted test passes are not a production-readiness
+certification or a published release.
+
 ![The editor as the Linux build draws it](volum-editor-x11.png)
 
 Captured headless by the probe harness (`VOLUM_LINUX_CAPTURE` under Xvfb) at 900 x 600: amp

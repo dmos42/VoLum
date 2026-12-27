@@ -14,7 +14,8 @@ std::string NeuralAmpModeler::_VolumExportPack(const volum::pack::ExportSelectio
   // One lock spans the whole export: a sibling editor must not mutate the
   // registry between the plan and the pack it serializes.
   const std::lock_guard<std::recursive_mutex> contentStoreLock(volum::content::ContentStoreMutex());
-  store.EnsureLoaded();
+  if (!store.EnsureLoaded())
+    return "Your library could not be read - nothing was exported.";
   const auto plan = volum::pack::BuildExportPlan(store.reg(), selection);
   if (plan.Empty())
     return "Nothing selected to export.";
@@ -207,7 +208,8 @@ std::string NeuralAmpModeler::_VolumImportPack(const volum::pack::PackContents& 
   // One lock spans the whole import: a sibling editor must never observe a
   // half-applied pack (ApplyPack's commit fence runs under it too).
   const std::lock_guard<std::recursive_mutex> contentStoreLock(volum::content::ContentStoreMutex());
-  store.EnsureLoaded();
+  if (!store.EnsureLoaded())
+    return "Your library could not be read - the import was not applied.";
 
 #if defined(APP_API)
   const bool standalone = true;

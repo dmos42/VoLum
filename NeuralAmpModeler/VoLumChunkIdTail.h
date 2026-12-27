@@ -36,6 +36,7 @@
 
 #include "VoLumAmpSettingsJson.h" // CustomScenesToJson / CustomScenesFromJson
 #include "VoLumAmpeteCatalog.h"
+#include "VoLumMasterVolume.h"
 #include "VoLumMidi.h"
 #include "VoLumMidiLearn.h" // MidiLearnEntries{To,From}Json
 
@@ -207,6 +208,11 @@ struct ChunkIdTail
   // instance's scenes"; a missing key in an older tail means "leave them alone".
   // IdTailToJson deliberately ignores this bit, so it cannot change chunk bytes.
   bool customScenesPresent = false;
+  // Global per-instance Master Volume (+6..-40 dB) and Master Mute (additive;
+  // absent on older chunks -> defaults to 0.0 dB, unmuted).
+  double masterVolumeDb = kMasterVolumeDefaultDb;
+  bool masterMute = false;
+  bool masterPresent = false; // decode-only presence bit
 
   ChunkIdTail()
   {
@@ -546,13 +552,18 @@ inline nlohmann::json IdTailToJson(const ChunkIdTail& t)
     j["lockedPostDelay"] = DelayTailToJson(t.lockedPostDelay);
   if (t.lockedPostChorus.present)
     j["lockedPostChorus"] = ChorusTailToJson(t.lockedPostChorus);
-  // Omitted entirely when this project never focused a custom amp, so a chunk
-  // written on factory amps is byte-identical to a 1.2.x one apart from the schema.
+  // Omitted entirely when this project never focused a custom amp; older
+  // readers ignore unknown id-tail keys such as masterDb / masterMute.
   if (!t.customScenes.empty())
     j["customScenes"] = CustomScenesToJson(t.customScenes);
   // Same byte-economy for MIDI Learn: an instance with no bindings writes no key.
   if (!t.midiLearn.empty())
     j["learn"] = MidiLearnEntriesToJson(t.midiLearn);
+  // Master Volume always travels (upstream contract: writers never gate the
+  // keys on the decode-only presence bit); older readers ignore unknown
+  // id-tail keys such as masterDb / masterMute.
+  j["masterDb"] = QuantizeMasterDb(t.masterVolumeDb);
+  j["masterMute"] = t.masterMute;
   return j;
 }
 
@@ -628,6 +639,20 @@ inline ChunkIdTail IdTailFromJson(const nlohmann::json& j)
   }
   if (j.contains("learn"))
     t.midiLearn = MidiLearnEntriesFromJson(j["learn"]);
+  if (j.contains("masterDb") && j["masterDb"].is_number())
+  {
+    const double db = j["masterDb"].get<double>();
+    if (std::isfinite(db))
+    {
+      t.masterVolumeDb = QuantizeMasterDb(db);
+      t.masterPresent = true;
+    }
+  }
+  if (j.contains("masterMute") && j["masterMute"].is_boolean())
+  {
+    t.masterMute = j["masterMute"].get<bool>();
+    t.masterPresent = true;
+  }
   return t;
 }
 
@@ -694,35 +719,66 @@ void PutChunkIdTail(Chunk& chunk, const ChunkIdTail& t)
 // in-bounds JSON object is found; otherwise returns false and leaves `out`
 // untouched so callers fall back to empty refs (older chunk / corruption).
 template <typename Chunk>
-bool TryGetChunkIdTail(const Chunk& chunk, int pos, int chunkSize, ChunkIdTail& out, int* posOut = nullptr)
+bool TryGetChunkIdTail(const Chunk& chunk, int pos, int chunkSize, ChunkIdTail& out, int* posOut = nullptr,
+                       bool* malformed = nullptr)
 {
-  if (pos < 0 || pos + static_cast<int>(sizeof(int)) * 2 > chunkSize)
+  if (malformed)
+    *malformed = false;
+  if (pos < 0 || chunkSize < 0 || pos > chunkSize || chunkSize - pos < static_cast<int>(sizeof(int)))
     return false;
   int sentinel = 0;
   int p = chunk.Get(&sentinel, pos);
+  if (p < 0)
+  {
+    if (malformed)
+      *malformed = true;
+    return false;
+  }
   if (sentinel != kVoLumIdTailSentinel)
     return false;
+  if (p > chunkSize || chunkSize - p < static_cast<int>(sizeof(int)))
+  {
+    if (malformed)
+      *malformed = true;
+    return false;
+  }
   int len = 0;
   p = chunk.Get(&len, p);
-  if (len < 0 || p + len > chunkSize)
+  if (p < 0 || len < 0 || p > chunkSize || len > chunkSize - p)
+  {
+    if (malformed)
+      *malformed = true;
     return false;
+  }
   std::string s;
   s.resize(static_cast<size_t>(len));
   for (int i = 0; i < len; ++i)
   {
     char c = 0;
     p = chunk.Get(&c, p);
+    if (p < 0)
+    {
+      if (malformed)
+        *malformed = true;
+      return false;
+    }
     s[static_cast<size_t>(i)] = c;
   }
   try
   {
     const auto j = nlohmann::json::parse(s);
     if (!j.is_object())
+    {
+      if (malformed)
+        *malformed = true;
       return false;
+    }
     out = IdTailFromJson(j);
   }
   catch (...)
   {
+    if (malformed)
+      *malformed = true;
     return false;
   }
   if (posOut)

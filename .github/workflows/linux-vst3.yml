@@ -325,7 +325,7 @@ jobs:
               wav.setsampwidth(2)
               wav.setframerate(48000)
               frames = bytearray()
-              for i in range(48000 * 4):
+              for i in range(48000 * 8):
                   value = int(12000 * math.sin(2 * math.pi * 220 * i / 48000))
                   frames += struct.pack('<hh', value, value)
               wav.writeframes(bytes(frames))
@@ -338,10 +338,13 @@ jobs:
           for i in $(seq 1 50); do [ -S "$XDG_RUNTIME_DIR/wayland-test" ] && break; sleep 0.1; done
           [ -S "$XDG_RUNTIME_DIR/wayland-test" ] || { cat /tmp/weston.log; exit 1; }
 
+          # Six seconds, not three: the frame dump grabs drawn frames 20/60/120, and
+          # a busy shared runner rasterizing 150 % on llvmpipe can stay under seven
+          # frames a second, which used to leave scaled.1.ppm unwritten (CI flake).
           WAYLAND_DISPLAY=wayland-test VOLUM_BACKEND=wayland VOLUM_LINUX_CAPTURE="$cap/base" \
             LIBGL_ALWAYS_SOFTWARE=1 \
             ./build/linux/volum-app \
-            --in-file /tmp/ci-tone.wav --out-file /tmp/wl-out.wav --seconds 3 2>&1 | tee /tmp/wl-run.log
+            --in-file /tmp/ci-tone.wav --out-file /tmp/wl-out.wav --seconds 6 2>&1 | tee /tmp/wl-run.log
           grep -q 'verdict : sortie sonore' /tmp/wl-run.log \
             || { echo "le module n'a pas tourne sur la session Wayland"; exit 1; }
           grep -q 'fenetre native' /tmp/wl-run.log \
@@ -350,7 +353,7 @@ jobs:
           WAYLAND_DISPLAY=wayland-test VOLUM_BACKEND=wayland VOLUM_LINUX_CAPTURE="$cap/scaled" \
             VOLUM_SCREEN_SCALE=1.5 LIBGL_ALWAYS_SOFTWARE=1 \
             ./build/linux/volum-app \
-            --in-file /tmp/ci-tone.wav --out-file /tmp/wl-out2.wav --seconds 3 2>&1 | tee /tmp/wl-run2.log
+            --in-file /tmp/ci-tone.wav --out-file /tmp/wl-out2.wav --seconds 6 2>&1 | tee /tmp/wl-run2.log
           grep -q 'verdict : sortie sonore' /tmp/wl-run2.log || exit 1
 
           read -r bw bh <<<"$(head -2 "$cap/base.1.ppm" | tail -1)"

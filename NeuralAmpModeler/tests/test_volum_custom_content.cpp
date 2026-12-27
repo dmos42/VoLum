@@ -1012,11 +1012,60 @@ TEST_CASE("UpdateCustomAmp edits an entry in place instead of appending a duplic
   REQUIRE(UpdateCustomAmp(-1, draft) == -1); // out of range is a no-op
 }
 
-TEST_CASE("kNumCustomArts exposes six selectable styles")
+TEST_CASE("kNumCustomArts exposes the 13 allowed selectable faces")
 {
-  REQUIRE(volum::custom::kNumCustomArts == 6);
-  const int idx = volum::custom::AddCustomAmp("Star amp", 5);
-  REQUIRE(volum::custom::CustomAmpArt(idx) == 5);
+  using namespace volum::custom;
+  REQUIRE(kNumCustomArts == 13);
+  for (int a = 0; a < kNumCustomArts; ++a)
+  {
+    const std::string name = "ArtStyle " + std::to_string(a);
+    const int idx = AddCustomAmp(name, a);
+    REQUIRE(CustomAmpArt(idx) == a);
+  }
+
+  // Positive and negative wrapping stay inside [0, kNumCustomArts).
+  const int wrapPos = AddCustomAmp("Wrap pos", kNumCustomArts + 3);
+  REQUIRE(CustomAmpArt(wrapPos) == 3);
+  const int wrapNeg = AddCustomAmp("Wrap neg", -1);
+  REQUIRE(CustomAmpArt(wrapNeg) == kNumCustomArts - 1);
+
+  // Editing an existing amp can assign any face in place.
+  CustomAmp edit = CustomAmpAt(0);
+  edit.art = 4; // Harmonic Weave
+  REQUIRE(UpdateCustomAmp(0, edit) == 0);
+  REQUIRE(CustomAmpArt(0) == 4);
+  edit.art = 12; // Pyrite
+  REQUIRE(UpdateCustomAmp(0, edit) == 0);
+  REQUIRE(CustomAmpArt(0) == 12);
+
+  // Unrelated edit (rename) preserves a future positive art ID rather than overwriting it.
+  edit.name = "Renamed future art";
+  edit.art = 15;
+  REQUIRE(UpdateCustomAmp(0, edit) == 0);
+  REQUIRE(CustomAmpArt(0) == 15);
+
+  // Content-store JSON round-trip preserves valid IDs. Unknown future IDs do
+  // not survive verbatim: the fork's lenient decode wraps them into the
+  // selectable range so a hand-edited registry can never reference a face the
+  // build does not draw.
+  for (int id : {0, 4, 12})
+  {
+    CustomAmp src;
+    src.id = "amp_roundtrip_" + std::to_string(id);
+    src.name = "Art " + std::to_string(id);
+    src.art = id;
+    const auto j = volum::content::CustomAmpToJson(src);
+    CustomAmp dst;
+    REQUIRE(volum::content::CustomAmpFromJson(j, dst));
+    CHECK(dst.art == id);
+  }
+  CustomAmp future;
+  future.id = "amp_roundtrip_future";
+  future.art = 15;
+  const auto futureJson = volum::content::CustomAmpToJson(future);
+  CustomAmp futureDst;
+  REQUIRE(volum::content::CustomAmpFromJson(futureJson, futureDst));
+  CHECK(futureDst.art == 15 % volum::custom::kNumCustomArts);
 }
 
 // ---- F5 preset capture/recall hooks + owner routing -------------------------
@@ -1381,6 +1430,66 @@ TEST_CASE("Saving a preset into an on-disk library returns the row it wrote")
   fs::remove_all(base, ec);
 }
 
+TEST_CASE("On-disk merges return custom amp rows by stable id")
+{
+  using namespace volum::custom;
+  namespace fs = std::filesystem;
+  auto& store = volum::content::GlobalContentStore();
+  const auto savedReg = store.reg();
+  const fs::path base = volum_test::ProcessTempRoot() / "volum-custom-amp-merged-row";
+  std::error_code ec;
+  fs::remove_all(base, ec);
+  fs::create_directories(base, ec);
+  store.SetBaseDir(base);
+  store.reg() = {};
+  REQUIRE(store.Save());
+
+  auto make = [](const char* id) {
+    CustomAmp amp;
+    amp.id = id;
+    amp.name = id;
+    return amp;
+  };
+  auto reset = [&](std::vector<CustomAmp> initial) {
+    store.reg() = {};
+    REQUIRE(store.Save());
+    store.reg().amps = std::move(initial);
+    REQUIRE(store.Save());
+  };
+
+  reset({make("amp_a"), make("amp_b")});
+  {
+    volum::content::ContentStore sibling(base);
+    REQUIRE(sibling.Load());
+    sibling.reg().amps.push_back(make("amp_external"));
+    REQUIRE(sibling.Save());
+  }
+  store.reg().amps = {make("amp_b"), make("amp_a")};
+  const int added = AddCustomAmp("New", 0);
+  REQUIRE(added == 2);
+  CHECK(CustomAmpAt(added).name == "New");
+  REQUIRE(store.reg().amps.size() == 4);
+  CHECK(store.reg().amps[3].id == "amp_external");
+
+  reset({make("amp_a"), make("amp_b")});
+  {
+    volum::content::ContentStore sibling(base);
+    REQUIRE(sibling.Load());
+    sibling.reg().amps = {make("amp_b"), make("amp_a"), make("amp_external")};
+    REQUIRE(sibling.Save());
+  }
+  CustomAmp updated = make("amp_a");
+  updated.name = "Updated";
+  const int updatedIdx = UpdateCustomAmp(0, updated);
+  REQUIRE(updatedIdx == 1);
+  CHECK(CustomAmpAt(updatedIdx).name == "Updated");
+  CHECK(store.reg().amps[0].id == "amp_b");
+
+  store.SetBaseDir({});
+  store.reg() = savedReg;
+  fs::remove_all(base, ec);
+}
+
 TEST_CASE("AddPreset keeps a de-duplicated name inside the dialog cap")
 {
   volum::custom::SetActivePresetOwner("test:dedup-cap");
@@ -1475,4 +1584,29 @@ TEST_CASE("A save still lands on the focused amp when another amp's removal shif
   CHECK(volum::custom::SceneIdForFocusedAmp("amp_c") == "amp_c");
 
   amps = saved;
+}
+
+TEST_CASE("IR shaping by id cannot drift onto a neighbour after rows shift")
+{
+  using namespace volum::custom;
+  const int a = AddIR("Shape A", "ir/shape-a.wav");
+  const int b = AddIR("Shape B", "ir/shape-b.wav");
+  const int c = AddIR("Shape C", "ir/shape-c.wav");
+  REQUIRE(a >= 0);
+  REQUIRE(b == a + 1);
+  REQUIRE(c == a + 2);
+  const std::string idB = IRIdAt(b);
+  const std::string idC = IRIdAt(c);
+
+  DeleteIR(a);
+  REQUIRE(IRIndexById(idB) == a);
+  REQUIRE(IRIndexById(idC) == a + 1);
+  REQUIRE(SetIRShapingById(idB, -5.0, 90.0, 10000.0));
+  CHECK(IRShapingById(idB).trimDb == doctest::Approx(-5.0));
+  CHECK(IRShapingById(idC).trimDb == doctest::Approx(0.0));
+  CHECK_FALSE(SetIRShapingById("ir_missing", 3.0, 1.0, 2.0));
+  CHECK(IRShapingById(idC).lowCutHz == doctest::Approx(0.0));
+
+  DeleteIR(IRIndexById(idB));
+  DeleteIR(IRIndexById(idC));
 }

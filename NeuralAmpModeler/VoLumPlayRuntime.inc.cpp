@@ -110,7 +110,7 @@ void NeuralAmpModeler::_VolumAssignPlaySound(int slot, const volum::SoundChoice&
   const auto before = store.reg().midiSoundMap;
   if (!volum::content::AssignMidiSound(store.reg(), slot, sound.ampId, sound.presetId))
     return;
-  if (!store.Save())
+  if (!store.Save() && !store.LastWriteCommitted())
     store.reg().midiSoundMap = before;
   // Both surfaces, always: the caller can be the PLAY rail or the Settings MIDI
   // tab, and the one that is not on screen must not keep a stale list.
@@ -127,7 +127,7 @@ void NeuralAmpModeler::_VolumClearPlaySound(int slot)
   const auto before = store.reg().midiSoundMap;
   if (!volum::content::ClearMidiSound(store.reg(), slot))
     return;
-  if (!store.Save())
+  if (!store.Save() && !store.LastWriteCommitted())
     store.reg().midiSoundMap = before;
   if (mVolumLastRecalledPlaySlot == slot)
     mVolumLastRecalledPlaySlot = -1;
@@ -169,7 +169,7 @@ void NeuralAmpModeler::_VolumInsertPlaySound(int fromSlot, int beforeSlot)
   const auto before = store.reg().midiSoundMap;
   if (!volum::content::InsertMidiSoundAmongAssigned(store.reg(), fromSlot, beforeSlot))
     return;
-  if (!store.Save())
+  if (!store.Save() && !store.LastWriteCommitted())
   {
     store.reg().midiSoundMap = before;
     return;
@@ -189,7 +189,7 @@ void NeuralAmpModeler::_VolumSwapPlaySounds(int slotA, int slotB)
   const auto before = store.reg().midiSoundMap;
   if (!volum::content::SwapMidiSoundSlots(store.reg(), slotA, slotB))
     return;
-  if (!store.Save())
+  if (!store.Save() && !store.LastWriteCommitted())
   {
     store.reg().midiSoundMap = before;
     return;
@@ -217,6 +217,11 @@ void NeuralAmpModeler::_VolumRefreshPlaySurface()
     if (surface->IsHidden() != chrome.hidePlaySurface)
       surface->Hide(chrome.hidePlaySurface);
   }
+  if (auto* playMaster = pGfx->GetControlWithTag(kCtrlTagVoLumPlayMasterFader))
+  {
+    if (playMaster->IsHidden() != chrome.hidePlaySurface)
+      playMaster->Hide(chrome.hidePlaySurface);
+  }
   if (auto* plate = pGfx->GetControlWithTag(kCtrlTagVoLumHeaderPlate))
   {
     if (plate->IsHidden() != chrome.hideHeaderPlate)
@@ -240,9 +245,10 @@ void NeuralAmpModeler::_VolumRefreshPlaySurface()
   // never dirty while covered; every path back to BUILD clears this (this runs
   // for BUILD before the early return) and SetAllControlsDirty repaints them.
   const bool metersCovered = (mode == volum::UiMode::Play);
-  for (const int tag : {kCtrlTagInputMeter, kCtrlTagOutputMeter, kCtrlTagOutputMeterR})
-    if (auto* meter = pGfx->GetControlWithTag(tag))
-      meter->As<NAMMeterControl>()->SetCovered(metersCovered);
+  if (auto* inMeter = pGfx->GetControlWithTag(kCtrlTagInputMeter))
+    inMeter->As<NAMMeterControl>()->SetCovered(metersCovered);
+  if (auto* buildMaster = pGfx->GetControlWithTag(kCtrlTagVoLumMasterFader))
+    buildMaster->As<VoLumMasterFaderControl>()->SetCovered(metersCovered);
 
   if (mVolumUiMode != volum::UiMode::Play)
     return;

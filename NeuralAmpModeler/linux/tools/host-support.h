@@ -26,6 +26,7 @@
 #include <unistd.h>
 
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -740,8 +741,11 @@ inline void applyParams(Loaded& L, const std::vector<std::pair<int, double>>& se
 
 /** Bring the plug-in up at a given rate and block size. Returns false when the plug-in
  * refused the setup (a model that needs another rate would show up here). */
-inline bool startProcessing(Loaded& L, double rate, int blockLength, bool quiet = false)
+inline bool startProcessing(Loaded& L, double rate, int blockLength, bool quiet = false, bool processing = true)
 {
+  if (!L.processor || !L.component || !std::isfinite(rate) || !(rate > 0.0) || blockLength <= 0)
+    return false;
+
   vst::ProcessSetup setup;
   setup.processMode = vst::kRealtime;
   setup.symbolicSampleSize = vst::kSample32;
@@ -756,10 +760,29 @@ inline bool startProcessing(Loaded& L, double rate, int blockLength, bool quiet 
   if (setupResult != sdk::kResultOk)
     return false;
 
-  L.processor->setProcessing(1);
-  L.component->setActive(1);
+  if (L.component->setActive(1) != sdk::kResultOk)
+  {
+    L.component->setActive(0);
+    return false;
+  }
+
+  if (processing && L.processor->setProcessing(1) != sdk::kResultOk)
+  {
+    L.component->setActive(0);
+    return false;
+  }
 
   return true;
+}
+
+inline bool stopProcessing(Loaded& L)
+{
+  bool ok = true;
+  if (L.processor)
+    ok = L.processor->setProcessing(0) == sdk::kResultOk && ok;
+  if (L.component)
+    ok = L.component->setActive(0) == sdk::kResultOk && ok;
+  return ok;
 }
 
 /** The editor, hosted in a window of its own on our X11 connection. */

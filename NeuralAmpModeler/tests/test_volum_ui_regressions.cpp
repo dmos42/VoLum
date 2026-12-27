@@ -1,5 +1,7 @@
 #include "third_party/doctest.h"
 #include "../config.h"
+#include "../VoLumArtPickerGrid.h"
+#include "../VoLumCustomModel.h"
 #include "../VoLumHostKnobMarks.h"
 #include "../VoLumModeTransition.h"
 #include "../VoLumSecondPress.h"
@@ -2043,8 +2045,8 @@ TEST_CASE("SerializeState carries custom-amp scenes in the chunk, not the librar
   // reference to the library's map here would be the shared-state bug returning.
   RequireDoesNotContain(source, "reg().customScenes");
 
-  // The constructor must not re-read the file over a live sibling's unflushed
-  // catalog: every plugin instance's constructor reaches the same global store.
+  // The constructor refreshes a clean catalog but must not re-read over a live
+  // sibling's unflushed work: every plugin instance reaches the same global store.
   RequireContains(source, "volum::content::GlobalContentStore().EnsureLoaded();");
   RequireDoesNotContain(source, "volum::content::GlobalContentStore().Load();");
 }
@@ -2125,9 +2127,9 @@ TEST_CASE("A chunk truncated inside the per-amp tail leaves every scene alone")
   // The tail is fifteen scenes, the lock flags and the lock snapshots. A failed read
   // spares the numbers but still writes every boolean from a local carrying the
   // decoder's default (see the codec test), so one truncation used to reset the
-  // toggles of all fifteen amps, and the instance then saved them. Rejecting the
-  // load instead is not available here: the same version predicate matches upstream
-  // NAM projects, which have no VoLum tail at all.
+  // toggles of all fifteen amps, and the instance then saved them. A missing tail
+  // remains valid for upstream NAM projects; a tail that starts and then truncates
+  // rejects the restore before config or scene state is applied.
   const std::string source = ReadPluginSource();
 
   RequireContains(source, "auto pendingAmpSettings = mVolumAmpSettings;");
@@ -2145,8 +2147,25 @@ TEST_CASE("A chunk truncated inside the per-amp tail leaves every scene alone")
   RequireContains(source, "const bool haveSelection = selectionEnd >= 0;");
   RequireDoesNotContain(source, "pos = volum::GetVoLumChunkSelection(chunk, pos, selection);");
 
-  // And there is no id tail behind a tail that did not read.
-  RequireContains(source, "perAmpTailComplete && volum::TryGetChunkIdTail(");
+  // And there is no id tail behind a tail that did not read. A present but
+  // damaged id tail is corrupt input, not an older chunk with no references.
+  RequireContains(source, "if (haveSelection && !perAmpTailComplete)");
+  RequireContains(source, "&idTailPos, &idTailMalformed)");
+  RequireContains(source, "if (idTailMalformed)");
+  const std::string entry = MemberFnUntilNext(source, "int NeuralAmpModeler::UnserializeState(");
+  RequireDoesNotContain(entry, "SerializeState(rollback");
+  RequireDoesNotContain(entry, "restoreRollback");
+  const auto incomplete = source.find("if (haveSelection && !perAmpTailComplete)");
+  const auto idTail = source.find("volum::TryGetChunkIdTail(chunk, pos, chunk.Size(), idTail");
+  const auto apply = source.find("_UnserializeApplyConfig(config);", idTail);
+  const auto scenes = source.find("mVolumAmpSettings = pendingAmpSettings;", apply);
+  REQUIRE(incomplete != std::string::npos);
+  REQUIRE(idTail != std::string::npos);
+  REQUIRE(apply != std::string::npos);
+  REQUIRE(scenes != std::string::npos);
+  CHECK(incomplete < idTail);
+  CHECK(idTail < apply);
+  CHECK(apply < scenes);
 
   // The headerless legacy path applied its config even when the read failed.
   RequireContains(source, "rejecting truncated headerless chunk");
@@ -2579,7 +2598,12 @@ TEST_CASE("Destructive confirmations act on the item they named, not on a row nu
   const std::string overlay = ReadText(RepoRoot() / "NeuralAmpModeler" / "VoLumCustomOverlay.h");
 
   RequireContains(overlay, "std::string RowIdAt(int idx) const");
+  RequireContains(overlay, "std::vector<std::string> mItemIds;");
+  RequireContains(overlay, "mItemIds[(size_t)idx]");
   RequireContains(overlay, "int RowIndexById(const std::string& id) const");
+  RequireContains(overlay, "mPopupIrId = id;");
+  RequireContains(overlay, "SetIRShapingById(mPopupIrId");
+  RequireDoesNotContain(overlay, "mPopupIrIdx");
   // Both destructive confirmations resolve at confirm time and bail out by name.
   RequireContains(overlay, "const int now = volum::ResolveConfirmRowIndex(id, idx, RowIndexById(id));");
   RequireContains(overlay, "is no longer in your library.");
@@ -2623,7 +2647,7 @@ TEST_CASE("Every preset operation names the owner of the bank it acts on")
   const std::string source = ReadPluginSource();
 
   RequireContains(source, "std::string NeuralAmpModeler::_VolumClaimPresetOps()");
-  RequireContains(source, "volum::custom::PresetHookOwner() = this;");
+  RequireContains(source, "volum::custom::InstallInstancePresetHooks(");
   RequireContains(source, "volum::custom::ClearPresetHooksIfOwnedBy(this);");
 
   auto count = [&source](const char* needle) {
@@ -3287,11 +3311,14 @@ TEST_CASE("tier2b a missing IR id is cleared on the scene that recalled it")
 TEST_CASE("tier2b sidebar delete tells the user when the library write fails")
 {
   const std::string build = ReadText(RepoRoot() / "NeuralAmpModeler" / "VoLumLayoutBuild.inc.cpp");
-  const auto fail = build.find("if (volum::custom::Store().TakeWriteFailure())");
+  const auto fail = build.find("writeFailed = volum::custom::Store().TakeWriteFailure();");
   REQUIRE(fail != std::string::npos);
-  const std::string branch = build.substr(fail, 700);
+  const std::string branch = build.substr(fail, 1200);
+  RequireContains(branch, "writeCommitted = volum::custom::Store().LastWriteCommitted();");
+  RequireContains(build, "ContentStoreMutex()");
   RequireContains(branch, "_ShowMessageBox(");
   RequireContains(branch, "Your library could not be saved - this change will be lost.");
+  RequireContains(branch, "some obsolete files could not be removed");
 }
 
 TEST_CASE("tier2b opening the window shows a corrupt-library recovery")
@@ -4076,6 +4103,7 @@ const std::vector<DblRow>& DoubleClickDecisions()
     // The panel's rows and choices carry no parameter: a second press is a no-op.
     {"VoLumLinuxAudioPanel.h", "VoLumLinuxAudioPanelControl", DblDecision::Drops},
     {"VoLumListMenu.h", "VoLumListMenuControl", DblDecision::Drops},
+    {"VoLumMasterFaderControl.h", "VoLumMasterFaderControl", DblDecision::OwnDblClickGated},
     {"VoLumMidiFootswitch.h", "VoLumMidiFootswitchControl", DblDecision::OwnDblClick},
     {"VoLumNameDialog.h", "VoLumNameDialogControl", DblDecision::OwnDblClickGated},
     {"VoLumPackOverlay.h", "VoLumPackOverlayControl", DblDecision::Repeats},
@@ -4416,4 +4444,69 @@ TEST_CASE("The SUPPORT lane counts as live only for a capture the loader staged"
   RequireContains(reap, "CommitSupportLiveFile(supportCaptureAction, supportCaptureText, mVolumLiveSupportFile);");
   RequireContains(source, "volum::SupportCaptureAlreadyLive(mVolumLiveSupportFile, wanted");
   RequireDoesNotContain(source.c_str(), "SupportCaptureAlreadyLive(mVolumLastLoadedSupportFile");
+}
+
+TEST_CASE("Builder art picker grid clips, scrolls, and reveals every custom art style")
+{
+  using namespace volum::artpicker;
+  // Six styles fit cleanly in two rows with no scrollbar.
+  CHECK(RowCount(6) == 2);
+  CHECK_FALSE(Scrollable(6));
+  CHECK(MaxScroll(6) == doctest::Approx(0.f));
+  CHECK(ContentWidth(300.f, false) == doctest::Approx(300.f));
+
+  // The 13 allowed custom styles (and larger counts) scroll cleanly in a 3-column grid.
+  for (int count : {volum::custom::kNumCustomArts, 16})
+  {
+    INFO("count=" << count);
+    CHECK(Scrollable(count));
+    const float maxS = MaxScroll(count);
+    CHECK(maxS > 0.f);
+    CHECK(ContentWidth(300.f, true) < 300.f);
+
+    // At scroll 0, row 0 is fully clickable and the last tile is scrolled past the viewport.
+    const float viewT = 100.f;
+    const float viewB = viewT + kViewH;
+    const TileBox first = TileRect(0, 20.f, viewT, 300.f, 0.f, count);
+    TileBox hit{};
+    REQUIRE(ClippedHitBox(first, viewT, viewB, hit));
+    CHECK(hit.T >= viewT - 1e-3f);
+    CHECK(hit.B <= viewB + 1e-3f);
+
+    const TileBox lastAtTop = TileRect(count - 1, 20.f, viewT, 300.f, 0.f, count);
+    CHECK_FALSE(ClippedHitBox(lastAtTop, viewT, viewB, hit));
+
+    // ScrollToRevealTile brings the last tile fully into the viewport without exceeding maxScroll.
+    const float revealed = ScrollToRevealTile(0.f, count - 1, count);
+    CHECK(revealed >= 0.f);
+    CHECK(revealed <= maxS + 1e-3f);
+    const TileBox lastRevealed = TileRect(count - 1, 20.f, viewT, 300.f, revealed, count);
+    REQUIRE(ClippedHitBox(lastRevealed, viewT, viewB, hit));
+    CHECK(lastRevealed.T >= viewT - 1e-3f);
+    CHECK(lastRevealed.B <= viewB + 1e-3f);
+  }
+
+  // Column-preserving keyboard navigation across the incomplete final row of 13 tiles (3 cols:
+  // rows are [0,1,2], [3,4,5], [6,7,8], [9,10,11], [12]).
+  CHECK(StepTile(0, 13, 0, -1) == 12); // Up from col 0 top wraps to col 0 bottom (12)
+  CHECK(StepTile(1, 13, 0, -1) == 10); // Up from col 1 top wraps to col 1 bottom (10)
+  CHECK(StepTile(2, 13, 0, -1) == 11); // Up from col 2 top wraps to col 2 bottom (11)
+  CHECK(StepTile(12, 13, 0, 1) == 0); // Down from col 0 bottom wraps to col 0 top (0)
+  CHECK(StepTile(10, 13, 0, 1) == 1); // Down from col 1 bottom wraps to col 1 top (1)
+  CHECK(StepTile(11, 13, 0, 1) == 2); // Down from col 2 bottom wraps to col 2 top (2)
+  CHECK(StepTile(0, 13, -1, 0) == 12); // Left wraps across all tiles
+  CHECK(StepTile(12, 13, 1, 0) == 0); // Right wraps across all tiles
+
+  // Source pin: VoLumCustomOverlay clips the art gallery, draws its scrollbar with
+  // DrawVoLumScrollbar, uses kCustomArtSpecs tooltips, and omits the reserved Maple pair.
+  const std::string overlay = ReadText(RepoRoot() / "NeuralAmpModeler" / "VoLumCustomOverlay.h");
+  RequireContains(overlay, "volum::artpicker::TileRect(");
+  RequireContains(overlay, "volum::artpicker::StepTile(");
+  RequireContains(overlay, "g.PathClipRegion(artClip);");
+  RequireContains(overlay, "mBuilderArtViewport.Contains(x, y)");
+  RequireContains(overlay, "mBuilderArtBar.OnDown(");
+  RequireContains(overlay, "DrawVoLumScrollbar(g, mBuilderArtTrack,");
+  RequireContains(overlay, "volumart::kCustomArtSpecs[a].tooltip");
+  RequireDoesNotContain(overlay.c_str(), "Apollonian Orbit");
+  RequireDoesNotContain(overlay.c_str(), "Penrose Prism");
 }

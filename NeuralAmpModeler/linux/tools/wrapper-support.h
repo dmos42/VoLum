@@ -29,10 +29,12 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <dlfcn.h>
 #include <filesystem>
 #include <cstdlib>
+#include <limits>
 #include <set>
 #include <string>
 #include <vector>
@@ -45,6 +47,7 @@ namespace volumlinux
 /** The plug-in's identity outside the VST3 world: the LV2 URI, the CLAP id and
  *  the bundle names all derive from it. */
 constexpr const char* kPluginName = "VoLum";
+constexpr const char* kPluginBundleName = "VoLum.vst3";
 constexpr const char* kPluginUri = "https://github.com/guitarlum/VoLum";
 constexpr const char* kPluginVersion = "1.3.1";
 
@@ -67,8 +70,12 @@ public:
   MemIBStream() = default;
 
   explicit MemIBStream(const void* data, size_t size)
-    : bytes(static_cast<const uint8_t*>(data), static_cast<const uint8_t*>(data) + size)
   {
+    if (data && size != 0)
+    {
+      const auto* p = static_cast<const uint8_t*>(data);
+      bytes.assign(p, p + size);
+    }
   }
 
   sdk::tresult PLUGIN_API queryInterface(const Steinberg::TUID iid, void** obj) override
@@ -93,12 +100,13 @@ public:
     if (numBytesRead)
       *numBytesRead = 0;
 
-    if (!buffer || numBytes < 0)
+    if ((!buffer && numBytes != 0) || numBytes < 0)
       return sdk::kInvalidArgument;
 
     const size_t left = bytes.size() > position ? bytes.size() - position : 0;
     const size_t n = std::min<size_t>(size_t(numBytes), left);
-    std::memcpy(buffer, bytes.data() + position, n);
+    if (n != 0)
+      std::memcpy(buffer, bytes.data() + position, n);
     position += n;
 
     if (numBytesRead)
@@ -114,34 +122,63 @@ public:
     if (numBytesWritten)
       *numBytesWritten = 0;
 
-    if (!buffer || numBytes < 0)
+    if ((!buffer && numBytes != 0) || numBytes < 0)
       return sdk::kInvalidArgument;
 
-    if (position + size_t(numBytes) > bytes.size())
-      bytes.resize(position + size_t(numBytes));
+    const size_t n = size_t(numBytes);
+    if (n > std::numeric_limits<size_t>::max() - position)
+      return sdk::kResultFalse;
+    if (n == 0)
+      return sdk::kResultTrue;
 
-    std::memcpy(bytes.data() + position, buffer, size_t(numBytes));
-    position += size_t(numBytes);
+    try
+    {
+      if (position + n > bytes.size())
+        bytes.resize(position + n);
 
-    if (numBytesWritten)
-      *numBytesWritten = numBytes;
+      if (n != 0)
+        std::memcpy(bytes.data() + position, buffer, n);
+      position += n;
 
-    return sdk::kResultTrue;
+      if (numBytesWritten)
+        *numBytesWritten = numBytes;
+
+      return sdk::kResultTrue;
+    }
+    catch (...)
+    {
+      return sdk::kResultFalse;
+    }
   }
 
   sdk::tresult PLUGIN_API seek(sdk::int64 pos, sdk::int32 mode, sdk::int64* result) override
   {
     sdk::int64 target = 0;
+    const auto addOffset = [](sdk::int64 base, sdk::int64 offset, sdk::int64& out) {
+      if ((offset > 0 && base > std::numeric_limits<sdk::int64>::max() - offset)
+          || (offset < 0 && base < std::numeric_limits<sdk::int64>::min() - offset))
+        return false;
+      out = base + offset;
+      return true;
+    };
 
     switch (mode)
     {
       case sdk::IBStream::kIBSeekSet: target = pos; break;
-      case sdk::IBStream::kIBSeekCur: target = sdk::int64(position) + pos; break;
-      case sdk::IBStream::kIBSeekEnd: target = sdk::int64(bytes.size()) + pos; break;
+      case sdk::IBStream::kIBSeekCur:
+        if (uint64_t(position) > uint64_t(std::numeric_limits<sdk::int64>::max())
+            || !addOffset(sdk::int64(position), pos, target))
+          return sdk::kInvalidArgument;
+        break;
+      case sdk::IBStream::kIBSeekEnd:
+        if (uint64_t(bytes.size()) > uint64_t(std::numeric_limits<sdk::int64>::max())
+            || !addOffset(sdk::int64(bytes.size()), pos, target))
+          return sdk::kInvalidArgument;
+        break;
       default: return sdk::kInvalidArgument;
     }
 
-    if (target < 0)
+    if (target < 0 || uint64_t(target) > std::numeric_limits<size_t>::max())
       return sdk::kInvalidArgument;
 
     position = size_t(target);
@@ -156,6 +193,8 @@ public:
   {
     if (!pos)
       return sdk::kInvalidArgument;
+    if (uint64_t(position) > uint64_t(std::numeric_limits<sdk::int64>::max()))
+      return sdk::kResultFalse;
 
     *pos = sdk::int64(position);
     return sdk::kResultTrue;
@@ -213,10 +252,10 @@ inline std::string locateVst3Module(std::string& tried)
     bundles.push_back(env);
 
   if (const char* home = std::getenv("HOME"); home && home[0])
-    bundles.push_back(fs::path(home) / ".vst3" / kPluginName);
+    bundles.push_back(fs::path(home) / ".vst3" / kPluginBundleName);
 
-  bundles.push_back(fs::path("/usr/local/lib/vst3") / kPluginName);
-  bundles.push_back(fs::path("/usr/lib/vst3") / kPluginName);
+  bundles.push_back(fs::path("/usr/local/lib/vst3") / kPluginBundleName);
+  bundles.push_back(fs::path("/usr/lib/vst3") / kPluginBundleName);
 
   // Beside this library: the AppImage installs VoLum.lv2 and VoLum.vst3 under
   // the same tree, and a hand-rolled folder keeps the pair together too.
@@ -225,9 +264,9 @@ inline std::string locateVst3Module(std::string& tried)
   if (dladdr(reinterpret_cast<void*>(&locateVst3Module), &self) && self.dli_fname)
   {
     const fs::path here = fs::path(self.dli_fname).parent_path();
-    bundles.push_back(here / (std::string(kPluginName) + ".vst3"));
-    bundles.push_back(here / "vst3" / kPluginName);
-    bundles.push_back(here.parent_path() / "vst3" / kPluginName);
+    bundles.push_back(here / kPluginBundleName);
+    bundles.push_back(here / "vst3" / kPluginBundleName);
+    bundles.push_back(here.parent_path() / "vst3" / kPluginBundleName);
   }
 
   for (const fs::path& bundle : bundles)
@@ -288,6 +327,8 @@ inline std::vector<WrapperParam> enumerateWrapperParams(Loaded& L)
     return params;
 
   const sdk::int32 count = L.controller->getParameterCount();
+  if (count <= 0)
+    return params;
   params.reserve(size_t(count));
 
   for (sdk::int32 i = 0; i < count; ++i)
@@ -322,8 +363,17 @@ struct WrapperEngine
 
   /** Load the module, bring the plug-in up at `rate` and `maxFrames`, and take
    *  the parameter surface. Returns a LoadStatus (kLoadOk on success). */
-  int open(double rate, unsigned int maxFrames, std::string& err)
+  int open(double rate, unsigned int maxFrames, std::string& err, bool processing = true)
   {
+    close();
+    params.clear();
+    err.clear();
+    if (!std::isfinite(rate) || !(rate > 0.0) || maxFrames == 0
+        || maxFrames > static_cast<unsigned int>(std::numeric_limits<int>::max()))
+    {
+      err = "frequence ou taille de bloc invalide";
+      return kLoadNoInstance;
+    }
     std::string tried;
     const std::string module = locateVst3Module(tried);
 
@@ -342,39 +392,54 @@ struct WrapperEngine
     if (status != kLoadOk)
     {
       err = "chargement du module VST3 impossible (code " + std::to_string(status) + ")";
+      close();
       return status;
+    }
+
+    if (!loaded.processor || !loaded.controller)
+    {
+      err = "le module VST3 ne fournit pas le processeur et le controleur requis";
+      close();
+      return kLoadNoInstance;
     }
 
     if (loaded.inChannels != 2 || loaded.outChannels != 2)
     {
       err = "le module annonce " + std::to_string(loaded.inChannels) + " entree(s) / "
             + std::to_string(loaded.outChannels) + " sortie(s), pas le stereo attendu";
+      close();
       return kLoadNoInstance;
     }
 
     params = enumerateWrapperParams(loaded);
 
-    if (!startProcessing(loaded, rate, int(maxFrames), true))
+    if (processing && !startProcessing(loaded, rate, int(maxFrames), true))
     {
       err = "setupProcessing refuse (" + std::to_string(int(rate)) + " Hz, " + std::to_string(maxFrames) + " images)";
+      close();
       return kLoadNoInstance;
     }
 
-    eng.setup(loaded, maxFrames);
-    // Engine::setup only wires inputEvents; the block's parameter changes are
-    // this wrapper's addition, and ProcessParameterChanges reads them here.
-    eng.data.inputParameterChanges = &paramChanges;
-    return kLoadOk;
+    try
+    {
+      eng.setup(loaded, maxFrames);
+      // Engine::setup only wires inputEvents; the block's parameter changes are
+      // this wrapper's addition, and ProcessParameterChanges reads them here.
+      eng.data.inputParameterChanges = &paramChanges;
+      return kLoadOk;
+    }
+    catch (...)
+    {
+      close();
+      err = "allocation du bloc audio impossible";
+      return kLoadNoInstance;
+    }
   }
 
   void close()
   {
-    if (loaded.component)
-    {
-      loaded.processor->setProcessing(0);
-      loaded.component->setActive(0);
-    }
-
+    stopProcessing(loaded);
+    paramChanges.clearQueue();
     eng.inPtr.clear();
     eng.outPtr.clear();
     unloadPlugin(loaded);

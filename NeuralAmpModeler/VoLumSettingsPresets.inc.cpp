@@ -18,7 +18,6 @@ void NeuralAmpModeler::_VolumInstallPresetHooks()
         _VolumActiveScene(), mVolumPreLocked, mVolumLiveLockedPre, mVolumPostLocked, mVolumLiveLockedPost);
     },
     [this](const volum::VoLumAmpSettings& s) { _VolumApplyRecalledPreset(s); });
-  volum::custom::PresetHookOwner() = this;
 }
 
 // Claims the process-global preset bridge for this instance, immediately before

@@ -77,6 +77,7 @@ class VoLumLinuxAudioPanelControl;
 #include "VoLumRigRepair.h" // 1.3.0 delete / Pack-replace of a sounding library id
 #include "VoLumPack.h" // 1.3.0 .volumpack export / import
 #include "VoLumMachineSettingsFile.h"
+#include "VoLumMasterVolume.h"
 #include "VoLumPackMachineSettings.h"
 #include "VoLumPeakAvgSender.h"
 
@@ -105,8 +106,6 @@ enum ECtrlTags
   kCtrlTagModelFileBrowser = 0,
   kCtrlTagIRFileBrowser,
   kCtrlTagInputMeter,
-  kCtrlTagOutputMeter,
-  kCtrlTagOutputMeterR,
   kCtrlTagSettingsBox,
   kCtrlTagOutputMode,
   kCtrlTagCalibrateInput,
@@ -158,6 +157,8 @@ enum ECtrlTags
   kCtrlTagVoLumBuildTip,
   kCtrlTagVoLumPackOverlay,
   kCtrlTagVoLumNameDialog,
+  kCtrlTagVoLumMasterFader,
+  kCtrlTagVoLumPlayMasterFader,
   kNumCtrlTags
 };
 
@@ -602,6 +603,8 @@ public:
   volum::PickerGroupSession mVolumPlayPickerGroups;
   std::atomic<float> mVolumPlayInPeak{0.f};
   std::atomic<float> mVolumPlayOutPeak{0.f};
+  std::atomic<float> mVolumOutPeakL{0.f};
+  std::atomic<float> mVolumOutPeakR{0.f};
   // This instance's live scene per custom amp id - the custom-amp equivalent of
   // mVolumAmpSettings[ampIdx]. Before 1.3.0 this map lived in the shared content
   // library, so one instance's catalog write moved another instance's knobs; the
@@ -802,6 +805,8 @@ private:
   // the soft-clip knee (~+2.9 dBFS). Read by OnIdle for the footer and OUT meter warning.
   std::atomic<bool> mMasterSafetyEngaged{false};
   int mMasterSafetyHoldSamples = 0;
+  // Global Master Volume DSP stage (post-POST-chain, pre-metronome, pre-safety-clip).
+  volum::MasterVolumeDsp mMasterVolumeDsp;
 
   enum class VoLumLoadKind
   {
@@ -1135,7 +1140,5 @@ private:
 
   std::unordered_map<std::string, double> mNAMParams = {{"Input", 0.0}, {"Output", 0.0}};
 
-  NAMSender mInputSender, mOutputSender;
-  // Right-channel output meter sender (used in dual-amp/stereo mode for the second OUT bar).
-  NAMSender mOutputSenderR;
+  NAMSender mInputSender;
 };

@@ -2,7 +2,7 @@
 
 **Sprachen:** [English](user-guide.en.md) | Deutsch
 
-VoLum ist eine Gitarren-Amp-Sammlung für Bühne, Studio und Übungsplatz. In **BUILD** baust du einen Sound, in **PLAY** spielst du deine Sounds. Dieses Handbuch beschreibt VoLum 1.3. Downloads und Installation stehen in der [README](../README.de.md).
+VoLum ist eine Gitarren-Amp-Sammlung für Bühne, Studio und Übungsplatz. In **BUILD** baust du einen Sound, in **PLAY** spielst du deine Sounds. Dieses Handbuch beschreibt VoLum 1.4. Downloads und Installation stehen in der [README](../README.de.md).
 
 ## Inhalt
 
@@ -44,7 +44,8 @@ In BUILD baust du einen Sound.
 3. **Kanal- und Cab-Reihe.**
 4. **Reglerzeile:** die Regler des gewählten Amps, Pedals oder Effekts.
 5. **PRE | AMP | POST-Leiste:** öffnet immer einen Bereich (oder drücke `1`, `2`, `3`).
-6. **Toolbar (oben rechts):** PLAY/BUILD-Umschalter, Tuner, Metronom und Einstellungen.
+6. **Master-Feld (unten rechts):** globaler **MASTER**-Fader (+6 bis −40 dB / OFF) über zwei Live-Stereo-OUT-Metern, mit einer **MUTE**-Taste, die sich die Fader-Position merkt (schaltet das Gitarren-Rig stumm, während das Metronom hörbar bleibt). Ein Doppelklick springt zurück auf `0.0 dB` (Unity); Ziehen mit `Shift` oder `Strg` stellt fein ein. Der Master ist global und wird nie in Presets gespeichert, sodass deine Abhörlautstärke beim Amp- oder Preset-Wechsel gleich bleibt.
+7. **Toolbar (oben rechts):** PLAY/BUILD-Umschalter, Tuner, Metronom und Einstellungen.
 
 Der Preset-Name steht in der Mitte der Kopfzeile, mit `<` und `>` zum Durchschalten der Presets.
 
@@ -227,7 +228,7 @@ Ein **Sound** ist ein Amp mit einem seiner Presets. Jeder Sound liegt auf einer 
 
 ![VoLum PLAY mit den fünf Start-Sounds](user-guide-play-start.png)
 
-Beim ersten Öffnen deiner Bibliothek mit VoLum 1.3 bekommt PLAY fünf Werk-Sounds:
+Beim ersten Öffnen deiner Bibliothek mit VoLum 1.4 bekommt PLAY fünf Werk-Sounds:
 
 | Programm | Sound | Amp |
 | --- | --- | --- |
@@ -246,6 +247,7 @@ Viele Fußcontroller zählen ab 1; dort sind das die Presets 1 bis 5. Das passie
 - **Sound aufrufen:** Zeile anklicken, Pfeiltasten nutzen oder MIDI senden.
 - **LIVE** markiert den zuletzt aufgerufenen Sound.
 - **Stomps:** schalten Pitch, Comp, NAM 1, NAM 2, Chorus, Delay, Reverb und Tremolo ein und aus. Klicke sie oder drücke `1` bis `8`. Rechtsklick auf einen Stomp öffnet dieses Pedal in BUILD.
+- **Master-Fader (unten rechts):** regelt die Gesamtlautstärke oder schaltet direkt neben dem Stompboard mit **MUTE** stumm, ohne PLAY zu verlassen. Ein Doppelklick setzt auf `0.0 dB` zurück.
 - **Anpassen und speichern:** ändere einen Sound und drücke **Strg+S**. Hält der LIVE-Schalter noch den Sound, von dem du ausgegangen bist, nimmt deine gespeicherte Version seinen Platz ein; so wird ein geänderter Werk-Sound zu deiner eigenen Kopie.
 
 ### Sounds hinzufügen, ersetzen und anordnen
@@ -308,7 +310,7 @@ VoLum lädt deine eigenen NAM-Captures und Impulsantworten. Importe werden in Vo
 ![VoLum Builder für eigene Amps](user-guide-custom-amp.png)
 
 1. Klicke **+** im **CUSTOM**-Teil der Amp-Liste.
-2. Gib dem Amp einen Namen und klicke **+ Add .nam files**.
+2. Gib dem Amp einen Namen, wähle in der scrollbaren **ART**-Galerie eines der dreizehn animierten Fraktal-Motive und klicke **+ Add .nam files**.
 3. Gib jeder Datei einen Cab-Slot und einen Kanal. Dateien mit Namen wie `V30-MeinAmp-2.nam` füllen das selbst aus: vorne das Cab (`AMP`, `DI` oder `DIRECT` heißt kein Cab), hinten die Kanalnummer.
 4. Klicke **Save amp**.
 

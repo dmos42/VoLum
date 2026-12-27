@@ -1087,7 +1087,36 @@ TEST_CASE("Id tail with length running past the chunk is rejected")
   chunk.Put(&c);
 
   volum::ChunkIdTail out;
-  CHECK_FALSE(volum::TryGetChunkIdTail(chunk, 0, static_cast<int>(chunk.bytes.size()), out));
+  bool malformed = false;
+  CHECK_FALSE(volum::TryGetChunkIdTail(chunk, 0, static_cast<int>(chunk.bytes.size()), out, nullptr, &malformed));
+  CHECK(malformed);
+}
+
+TEST_CASE("Id tail probe distinguishes an absent tail from a damaged one")
+{
+  MemoryChunk absent;
+  int zero = 0;
+  absent.Put(&zero);
+  absent.Put(&zero);
+  volum::ChunkIdTail out;
+  bool malformed = true;
+  CHECK_FALSE(volum::TryGetChunkIdTail(absent, 0, static_cast<int>(absent.bytes.size()), out, nullptr, &malformed));
+  CHECK_FALSE(malformed);
+
+  MemoryChunk damaged;
+  int sentinel = volum::kVoLumIdTailSentinel;
+  int len = std::numeric_limits<int>::max();
+  damaged.Put(&sentinel);
+  damaged.Put(&len);
+  malformed = false;
+  CHECK_FALSE(volum::TryGetChunkIdTail(damaged, 0, static_cast<int>(damaged.bytes.size()), out, nullptr, &malformed));
+  CHECK(malformed);
+
+  MemoryChunk missingLength;
+  missingLength.Put(&sentinel);
+  malformed = false;
+  CHECK_FALSE(volum::TryGetChunkIdTail(missingLength, 0, static_cast<int>(missingLength.bytes.size()), out, nullptr, &malformed));
+  CHECK(malformed);
 }
 
 TEST_CASE("Empty id tail round-trips (all refs blank)")

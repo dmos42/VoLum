@@ -1242,15 +1242,12 @@ namespace detail
 {
 inline bool CopyPayloadFile(const std::filesystem::path& from, const std::filesystem::path& to)
 {
-  std::error_code ec;
   if (from.empty() || to.empty())
     return false;
-  std::filesystem::create_directories(to.parent_path(), ec);
-  if (ec)
+  std::string bytes;
+  if (!ReadWholeFile(from, bytes))
     return false;
-  std::filesystem::remove(to, ec);
-  std::filesystem::copy_file(from, to, std::filesystem::copy_options::overwrite_existing, ec);
-  return !ec;
+  return WriteWholeFileAtomically(to, bytes);
 }
 
 inline bool ValidateMachineSettings(const std::string& text, std::string* sanitized = nullptr)
@@ -1417,6 +1414,28 @@ inline bool RegistryReferencesPath(const content::Registry& r, const std::string
   return false;
 }
 
+inline bool RegistryReferencesStoredPath(const content::ContentStore& store, const content::Registry& r,
+                                         const std::string& rel)
+{
+  if (RegistryReferencesPath(r, rel))
+    return true;
+  const auto target = store.ResolveStored(rel);
+  if (target.empty())
+    return false;
+  for (const auto& path : CollectPayloads(r))
+  {
+    const auto candidate = store.ResolveStored(path);
+    if (candidate.empty())
+      continue;
+    if (candidate == target)
+      return true;
+    std::error_code ec;
+    if (std::filesystem::equivalent(candidate, target, ec) && !ec)
+      return true;
+  }
+  return false;
+}
+
 inline void RemapPayloadPath(content::Registry& r, const std::string& from, const std::string& to)
 {
   for (auto& amp : r.amps)
@@ -1455,13 +1474,21 @@ inline bool QuarantineTransaction(const std::filesystem::path& stage, const std:
 {
   std::error_code ec;
   std::filesystem::path quarantine;
+  bool available = false;
   for (int attempt = 0; attempt < 64; ++attempt)
   {
     quarantine = base / (".volumpack-quarantine-" + content::MintRawId("journal"));
-    if (!std::filesystem::exists(quarantine, ec))
+    const bool exists = std::filesystem::exists(quarantine, ec);
+    if (ec)
+      return false;
+    if (!exists)
+    {
+      available = true;
       break;
+    }
   }
-  ec.clear();
+  if (!available)
+    return false;
   std::filesystem::rename(stage, quarantine, ec);
   if (ec)
     return false;
@@ -1474,7 +1501,10 @@ inline bool RecoverTransaction(content::ContentStore& store, const std::filesyst
 {
   std::error_code ec;
   const auto journal = transaction / "transaction.json";
-  if (!std::filesystem::exists(journal, ec))
+  const bool journalExists = std::filesystem::exists(journal, ec);
+  if (ec)
+    return false;
+  if (!journalExists)
   {
     std::filesystem::remove_all(transaction, ec);
     return !ec;
@@ -1517,10 +1547,12 @@ inline bool RecoverTransaction(content::ContentStore& store, const std::filesyst
 
   bool anyPublishedPathCommitted = false;
   for (const auto& rel : paths)
-    anyPublishedPathCommitted = anyPublishedPathCommitted || RegistryReferencesPath(durable, rel);
+    anyPublishedPathCommitted = anyPublishedPathCommitted || RegistryReferencesStoredPath(store, durable, rel);
   const auto pendingBackup = transaction / "pre-import.json";
   content::Registry preImport;
   const bool pendingBackupExists = std::filesystem::exists(pendingBackup, ec);
+  if (ec)
+    return false;
   const bool havePendingBackup = pendingBackupExists && ReadRegistryFile(pendingBackup, preImport);
   if (pendingBackupExists && !havePendingBackup)
     return QuarantineTransaction(transaction, store.BaseDir(), notices);
@@ -1528,25 +1560,48 @@ inline bool RecoverTransaction(content::ContentStore& store, const std::filesyst
     havePendingBackup && content::RegistryToJson(durable) != content::RegistryToJson(preImport);
   const bool committed = paths.empty() || anyPublishedPathCommitted || durableChanged;
 
-  if (committed)
+  content::Registry retainedBackup;
+  bool haveRetainedBackup = false;
+  bool preserveAllPublished = false;
+  if (havePendingBackup)
   {
-    if (havePendingBackup)
-    {
-      std::string bytes;
-      if (!ReadWholeFile(pendingBackup, bytes) || !WriteWholeFileAtomically(backup, bytes))
-        return false;
-    }
+    retainedBackup = preImport;
+    haveRetainedBackup = true;
   }
   else
   {
-    for (const auto& rel : paths)
-      if (!RegistryReferencesPath(durable, rel))
-      {
-        std::filesystem::remove(store.ResolveStored(rel), ec);
-        if (ec)
-          return false;
-      }
+    const bool backupExists = std::filesystem::exists(backup, ec);
+    if (ec)
+      return false;
+    if (backupExists)
+    {
+      if (!ReadRegistryFile(backup, retainedBackup))
+        preserveAllPublished = true;
+      else
+        haveRetainedBackup = true;
+    }
   }
+
+  if (committed && havePendingBackup)
+  {
+    std::string bytes;
+    if (!ReadWholeFile(pendingBackup, bytes) || !WriteWholeFileAtomically(backup, bytes))
+      return false;
+  }
+
+  if (!preserveAllPublished)
+    for (const auto& rel : paths)
+    {
+      if (RegistryReferencesStoredPath(store, durable, rel)
+          || (haveRetainedBackup && RegistryReferencesStoredPath(store, retainedBackup, rel)))
+        continue;
+      const auto resolved = store.ResolveStored(rel);
+      if (resolved.empty())
+        return false;
+      std::filesystem::remove(resolved, ec);
+      if (ec)
+        return false;
+    }
 
   std::filesystem::remove_all(transaction, ec);
   return !ec;
@@ -1561,7 +1616,10 @@ inline bool RecoverInterruptedImport(content::ContentStore& store, const std::fi
   // Recover transactions written by the earlier 1.3.0 implementation. Its
   // rollback directory is safe to replay only while the catalog still equals
   // the pre-import backup; a changed catalog means Save reached its commit.
-  if (std::filesystem::exists(rollback, ec))
+  const bool rollbackExists = std::filesystem::exists(rollback, ec);
+  if (ec)
+    return false;
+  if (rollbackExists)
   {
     std::string liveRegistry;
     std::string backedRegistry;
@@ -1572,7 +1630,8 @@ inline bool RecoverInterruptedImport(content::ContentStore& store, const std::fi
         if (it->is_regular_file())
         {
           const auto rel = std::filesystem::relative(it->path(), rollback, ec);
-          if (ec || !CopyPayloadFile(it->path(), store.BaseDir() / rel))
+          const auto destination = ec ? std::filesystem::path{} : store.ResolveStored(content::PathToUtf8(rel));
+          if (ec || destination.empty() || !CopyPayloadFile(it->path(), destination))
             return false;
         }
     if (ec)
@@ -1582,12 +1641,16 @@ inline bool RecoverInterruptedImport(content::ContentStore& store, const std::fi
       return false;
   }
 
-  if (!std::filesystem::exists(stageRoot, ec))
+  const bool stageRootExists = std::filesystem::exists(stageRoot, ec);
+  if (ec || !stageRootExists)
     return !ec;
 
   // Recover journals written by the first 1.3.0 development implementation.
   // New imports use one locked child directory per transaction.
-  if (std::filesystem::exists(stageRoot / "transaction.json", ec))
+  const bool legacyJournalExists = std::filesystem::exists(stageRoot / "transaction.json", ec);
+  if (ec)
+    return false;
+  if (legacyJournalExists)
   {
     if (!RecoverTransaction(store, stageRoot, backup, notices))
       return false;
@@ -1659,8 +1722,15 @@ inline ImportResult ApplyPack(content::ContentStore& store, const PackContents& 
 
   // 1. Take the writer lock and finish recovery from any interrupted earlier
   // attempt before touching its stage/rollback data.
-  const auto stageRoot = base / ".volumpack-stage";
-  const auto rollback = base / ".volumpack-rollback";
+  const auto stageProbe = store.ResolveStored(".volumpack-stage/.probe");
+  const auto rollbackProbe = store.ResolveStored(".volumpack-rollback/.probe");
+  if (stageProbe.empty() || rollbackProbe.empty())
+  {
+    out.error = "The Pack staging path is not safe.";
+    return out;
+  }
+  const auto stageRoot = stageProbe.parent_path();
+  const auto rollback = rollbackProbe.parent_path();
   const auto backup = base / "volum-content.json.packbak";
   std::lock_guard<std::recursive_mutex> mutex(content::ContentStoreMutex());
   content::RegistryFileLock fileLock;
@@ -1757,10 +1827,20 @@ inline ImportResult ApplyPack(content::ContentStore& store, const PackContents& 
   }
   auto removeStage = [&]() {
     stageLock.Release();
-    std::filesystem::remove_all(stage, ec);
+    std::error_code stageEc;
+    std::filesystem::remove_all(stage, stageEc);
+    bool removed = !stageEc;
     std::error_code emptyEc;
-    if (std::filesystem::is_empty(stageRoot, emptyEc))
+    const bool empty = std::filesystem::is_empty(stageRoot, emptyEc);
+    if (emptyEc)
+      removed = false;
+    else if (empty)
+    {
       std::filesystem::remove(stageRoot, emptyEc);
+      if (emptyEc)
+        removed = false;
+    }
+    return removed;
   };
 
   // 2. Stage every payload file beside the library. Nothing in the live tree is
@@ -1788,7 +1868,14 @@ inline ImportResult ApplyPack(content::ContentStore& store, const PackContents& 
   content::Registry preImportReg;
   std::string preImportBytes;
   bool havePreImport = false;
-  if (std::filesystem::exists(store.RegistryPath(), ec))
+  const bool registryExists = std::filesystem::exists(store.RegistryPath(), ec);
+  if (ec)
+  {
+    removeStage();
+    out.error = "Could not inspect your library before importing.";
+    return out;
+  }
+  if (registryExists)
   {
     havePreImport =
       ReadWholeFile(store.RegistryPath(), preImportBytes) && ReadRegistryFile(store.RegistryPath(), preImportReg);
@@ -1811,9 +1898,15 @@ inline ImportResult ApplyPack(content::ContentStore& store, const PackContents& 
   {
     std::string targetRel = f.first;
     const auto originalDst = store.ResolveStored(f.first);
+    if (originalDst.empty())
+    {
+      removeStage();
+      out.error = "This Pack contains an unsafe file path.";
+      return out;
+    }
     std::string existingBytes;
     ec.clear();
-    const bool existed = !originalDst.empty() && std::filesystem::exists(originalDst, ec);
+    const bool existed = std::filesystem::exists(originalDst, ec);
     if (ec)
     {
       removeStage();
@@ -1832,13 +1925,18 @@ inline ImportResult ApplyPack(content::ContentStore& store, const PackContents& 
       for (int attempt = 0; attempt < 64; ++attempt)
       {
         targetRel = prefix + content::MintRawId("pack") + "__" + leaf;
-        if (!std::filesystem::exists(store.ResolveStored(targetRel), ec))
+        const auto candidate = store.ResolveStored(targetRel);
+        if (candidate.empty())
+          break;
+        if (!std::filesystem::exists(candidate, ec))
         {
           found = true;
           break;
         }
+        if (ec)
+          break;
       }
-      if (!found)
+      if (!found || ec)
       {
         removeStage();
         out.error = "Could not reserve safe paths for the Pack's files.";
@@ -1857,9 +1955,24 @@ inline ImportResult ApplyPack(content::ContentStore& store, const PackContents& 
   }
 
   auto abandonPublish = [&]() {
+    bool removed = true;
     for (const auto& rel : published)
-      std::filesystem::remove(store.ResolveStored(rel), ec);
-    removeStage();
+    {
+      const auto path = store.ResolveStored(rel);
+      if (path.empty())
+      {
+        removed = false;
+        continue;
+      }
+      std::error_code removeEc;
+      std::filesystem::remove(path, removeEc);
+      if (removeEc)
+        removed = false;
+    }
+    if (removed)
+      return removeStage();
+    stageLock.Release();
+    return false;
   };
 
   size_t publishedCount = 0;
@@ -1872,6 +1985,12 @@ inline ImportResult ApplyPack(content::ContentStore& store, const PackContents& 
       return out;
     }
     const auto dst = store.ResolveStored(write.second);
+    if (dst.empty())
+    {
+      abandonPublish();
+      out.error = "This Pack contains an unsafe file path.";
+      return out;
+    }
     std::filesystem::create_directories(dst.parent_path(), ec);
     if (ec)
     {
@@ -2029,12 +2148,17 @@ inline ImportResult ApplyPack(content::ContentStore& store, const PackContents& 
 
   // Commit while the same cross-process lock still protects the published files,
   // the durable registry and this transaction's stage directory.
+  bool cleanupFailed = false;
   if (!store.SaveWithHeldLock(fileLock))
   {
-    store.reg() = priorReg;
-    abandonPublish();
-    out.error = "Your library could not be saved - the import was not applied.";
-    return out;
+    if (!store.LastWriteCommitted())
+    {
+      store.reg() = priorReg;
+      abandonPublish();
+      out.error = "Your library could not be saved - the import was not applied.";
+      return out;
+    }
+    cleanupFailed = true;
   }
   out.libraryCommitted = true;
 
@@ -2059,11 +2183,20 @@ inline ImportResult ApplyPack(content::ContentStore& store, const PackContents& 
   if (haveOlderBackup)
     for (const auto& rel : CollectPayloads(olderBackupReg))
       if ((!havePreImport || !RegistryReferencesPath(preImportReg, rel)) && !store.ReferencesStoredPath(rel))
-        store.RemoveStoredFile(rel);
+        if (!store.RemoveStoredFile(rel))
+        {
+          store.QueueStoredFileDelete(rel);
+          cleanupFailed = true;
+        }
   for (const auto& rel : published)
     if (!store.ReferencesStoredPath(rel))
-      store.RemoveStoredFile(rel);
-  removeStage();
+      if (!store.RemoveStoredFile(rel))
+      {
+        store.QueueStoredFileDelete(rel);
+        cleanupFailed = true;
+      }
+  if (!removeStage())
+    cleanupFailed = true;
 
   // The settings file and the Dual Amp sidecar are one machine-settings restore,
   // but two renames cannot be one atomic step. Both happen under the
@@ -2126,6 +2259,11 @@ inline ImportResult ApplyPack(content::ContentStore& store, const PackContents& 
   {
     // No settings file to lock (a path-less caller): the sidecar is all there is.
     out.error = "The library was imported, but the machine settings could not be written.";
+    return out;
+  }
+  if (cleanupFailed)
+  {
+    out.error = "The library was imported, but temporary Pack files could not be removed. VoLum will retry the cleanup.";
     return out;
   }
   out.ok = true;

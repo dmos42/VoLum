@@ -27,6 +27,7 @@ on:
       - main
     tags:
       - "v*-linux*"
+  pull_request:
 
 concurrency:
   group: linux-appimage-${{ github.ref }}
@@ -38,6 +39,10 @@ env:
 jobs:
   appimage:
     name: Linux AppImage (package, smoke, publish on a tag)
+    # PRs get the doctest job below only: a pull request wants the suite's
+    # verdict, not a 200 MB container install and a 34 MB image it cannot
+    # publish anywhere. Pushes and tags keep the full pipeline.
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     # Issue #7: what a machine can run is decided by the C library of the one that built
     # the file. Fedora 44 stamped GLIBC_2.43 on plain sqrtf, and Carla's Flatpak runtime

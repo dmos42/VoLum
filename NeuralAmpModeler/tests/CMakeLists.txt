@@ -12,10 +12,13 @@ set(REPO_ROOT "${PROJECT_DIR}/..")
 add_executable(NeuralAmpModeler-Tests
   test_main.cpp
   test_build_script_guards.cpp
+  test_volum_linux_gl_policy.cpp
+  test_volum_linux_wrappers.cpp
   test_nam_rigs.cpp
   test_process_io.cpp
   test_volum_chunk_version.cpp
   test_volum_paths.cpp
+  test_volum_http_get_linux.cpp
   test_volum_settings_atomic_write.cpp
   test_volum_machine_settings_writer.cpp
   test_volum_update_check.cpp
@@ -61,6 +64,7 @@ add_executable(NeuralAmpModeler-Tests
   test_volum_rt_alloc.cpp
   test_volum_output_mode.cpp
   test_volum_master_safety.cpp
+  test_volum_master_volume.cpp
   test_volum_chunk_codec.cpp
   test_volum_state_roundtrip.cpp
   test_volum_pitch.cpp
@@ -153,10 +157,14 @@ target_compile_definitions(NeuralAmpModeler-Tests PRIVATE
 
 # WDL's heapbuf.h uses malloc/free without including <cstdlib>; Windows and
 # macOS clang pull it in transitively, gcc does not. Force it on Linux so the
-# doctest suite can build there too.
+# doctest suite can build there too. The Linux update GET is the dlopen client
+# in VoLumHttpGetLinux.cpp; VoLumHttpGet.cpp itself compiles to a stub there.
 if(UNIX AND NOT APPLE)
+  target_sources(NeuralAmpModeler-Tests PRIVATE "${PROJECT_DIR}/VoLumHttpGetLinux.cpp")
   target_compile_options(NeuralAmpModeler-Tests PRIVATE -include cstdlib)
-  target_link_libraries(NeuralAmpModeler-Tests PRIVATE atomic)
+  find_package(Threads REQUIRED)
+  # 16-byte std::atomic in the tuner is not inlined by GCC/Clang on x86_64.
+  target_link_libraries(NeuralAmpModeler-Tests PRIVATE Threads::Threads ${CMAKE_DL_LIBS} atomic)
 endif()
 
 if(APPLE)
@@ -168,6 +176,11 @@ if(APPLE)
   set_source_files_properties(test_volum_http_get_mac.mm "${PROJECT_DIR}/VoLumHttpGet.mm"
     PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
   target_link_libraries(NeuralAmpModeler-Tests PRIVATE "-framework CoreFoundation" "-framework Foundation" "-framework Accelerate")
+else()
+  # Windows links VoLumHttpGet.cpp from the vcxproj. On Linux that translation
+  # unit has no VolumHttpGetString; VoLumHttpGetLinux.cpp is the dlopen client.
+  # Mac uses the .mm above.
+  target_sources(NeuralAmpModeler-Tests PRIVATE "${PROJECT_DIR}/VoLumHttpGet.cpp")
 endif()
 
 if(VOLUM_ENABLE_SANITIZERS)

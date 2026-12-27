@@ -100,10 +100,13 @@
   <ItemGroup>
     <ClCompile Include="..\tests\test_main.cpp" />
     <ClCompile Include="..\tests\test_build_script_guards.cpp" />
+    <ClCompile Include="..\tests\test_volum_linux_gl_policy.cpp" />
+    <ClCompile Include="..\tests\test_volum_linux_wrappers.cpp" />
     <ClCompile Include="..\tests\test_nam_rigs.cpp" />
     <ClCompile Include="..\tests\test_process_io.cpp" />
     <ClCompile Include="..\tests\test_volum_chunk_version.cpp" />
     <ClCompile Include="..\tests\test_volum_paths.cpp" />
+    <ClCompile Include="..\tests\test_volum_http_get_linux.cpp" />
     <ClCompile Include="..\tests\test_volum_settings_atomic_write.cpp" />
     <ClCompile Include="..\tests\test_volum_machine_settings_writer.cpp" />
     <ClCompile Include="..\tests\test_volum_update_check.cpp" />
@@ -157,6 +160,7 @@
     <ClCompile Include="..\tests\test_volum_rt_alloc.cpp" />
     <ClCompile Include="..\tests\test_volum_output_mode.cpp" />
     <ClCompile Include="..\tests\test_volum_master_safety.cpp" />
+    <ClCompile Include="..\tests\test_volum_master_volume.cpp" />
     <ClCompile Include="..\tests\test_volum_chunk_codec.cpp" />
     <ClCompile Include="..\tests\test_volum_state_roundtrip.cpp" />
     <ClCompile Include="..\tests\test_volum_pitch.cpp" />

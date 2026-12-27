@@ -132,6 +132,21 @@ TEST_CASE("ImportFileCopy: distinct id prefixes keep same-named sources side by 
   CHECK(ReadAll(store.ResolveStored(relB)) == "BBB");
 }
 
+TEST_CASE("ImportFileCopy never overwrites an existing payload")
+{
+  const auto base = CrudBase("no-clobber");
+  const auto src = WriteSrc(base / "incoming", "cap.nam", "first");
+  ContentStore store(base);
+  const std::string rel = store.ImportFileCopy(src, "amps", "amp_same");
+  REQUIRE_FALSE(rel.empty());
+  const auto dst = store.ResolveStored(rel);
+  REQUIRE(ReadAll(dst) == "first");
+
+  WriteSrc(base / "incoming", "cap.nam", "second");
+  CHECK(store.ImportFileCopy(src, "amps", "amp_same").empty());
+  CHECK(ReadAll(dst) == "first");
+}
+
 TEST_CASE("RemoveStoredFile is a no-op for an empty or already-missing path")
 {
   const auto base = CrudBase("remove-missing");

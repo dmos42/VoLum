@@ -150,6 +150,7 @@ BUILD is where you shape a tone: pick an amp and channel, a cab or your own IR, 
 
 - [User guide](docs/user-guide.en.md): BUILD and PLAY, amps and cabs, pedals and effects, Dual Amp, presets, MIDI, your own content, Packs, settings and keyboard shortcuts.
 - [Developer guide](NeuralAmpModeler/README.md): build, test, packaging and architecture notes.
+- [Production-hardening audit](audit-notes/mistral5/production-hardening.md): findings, fixes, verification evidence and open release gates from 2026-12-18.
 - [Report a bug or request a feature](https://github.com/guitarlum/VoLum/issues/new/choose): use **Bug report** for crashes or wrong behaviour and **Feature request** for ideas.
 
 ## Credits

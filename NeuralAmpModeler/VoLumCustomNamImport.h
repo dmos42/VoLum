@@ -44,9 +44,9 @@ PreparedCustomNamImport PrepareCustomNamImport(ContentStore& store, const custom
     return result;
   };
 
-  // Use a transaction-specific prefix even when editing an existing amp. That
-  // prevents copy_file(overwrite_existing) from replacing a working capture
-  // before all files have passed validation.
+  // Use a transaction-specific prefix even when editing an existing amp, and
+  // never overwrite an existing destination, so a working capture cannot be
+  // replaced before all files have passed validation.
   const std::string transactionPrefix = ampId + "_" + MintRawId("import");
 
   for (size_t i = 0; i < result.amp.files.size(); ++i)

@@ -129,6 +129,9 @@ set(VOLUM_PLUGIN_SOURCES
   "${PROJECT_DIR}/NeuralAmpModeler.cpp"
   "${PROJECT_DIR}/ToneStack.cpp"
   "${PROJECT_DIR}/VoLumHttpGet.cpp"
+  # Linux: the real update GET (dlopen of libcurl.so.4); VoLumHttpGet.cpp only
+  # contributes its stub there.
+  "${PROJECT_DIR}/VoLumHttpGetLinux.cpp"
 )
 
 set(VOLUM_DSP_SOURCES
@@ -466,6 +469,11 @@ else()
   if(VOLUM_BUILD_APP)
     volum_configure_alsa_host(volum-app volum-app.cpp)
     target_sources(volum-app PRIVATE "${CMAKE_CURRENT_LIST_DIR}/tools/app-support.cpp")
+    # Process-wide startup policy for the standalone only (never the plugin, which
+    # lives in a host DAW process): Mesa llvmpipe defaults to one render thread so a
+    # software-GL desktop cannot starve the SCHED_FIFO audio thread (upstream 1.4.0).
+    target_sources(volum-app PRIVATE "${REPO_ROOT}/NeuralAmpModeler/projects/linux/VoLumLinuxAppInit.cpp")
+    target_include_directories(volum-app PRIVATE "${PROJECT_DIR}")
   endif()
 endif()
 

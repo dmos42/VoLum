@@ -11,7 +11,8 @@
  This is the check the issue asks for in its own words: the same WAV through
  LV2 and through VST3, the same SHA256; CLAP, the same engine behind a second
  surface. It also pins the parameter count the issue quotes (233; 237 since
- the #42 variable mid EQ added four), so a
+ the #42 variable mid EQ added four; 239 since the 1.4.0 Master Volume
+ fader and MUTE added two), so a
  parameter added upstream is a visible change here, not a silent port drift.
 
  The state round-trip (issue #15) is the session-reload story, once per
@@ -68,7 +69,7 @@ using namespace volumlinux;
 constexpr unsigned int kRate = 48000;
 constexpr unsigned int kFrames = 24000; // half a second
 constexpr unsigned int kMaxBlockFrames = 512;
-constexpr unsigned int kDefaultParamCount = 237;
+constexpr unsigned int kDefaultParamCount = 239;
 
 // The parameter the plumbing check moves: kOutputLevel (VST3 index 6, default
 // 0.8), applied in the plug-in path by _ProcessOutput - so it changes the audio
@@ -129,7 +130,8 @@ std::vector<float> runDirect(WrapperEngine& we, const std::vector<float>& tone, 
     if (paramValue >= 0.0 && offset == 0)
       we.queueParamChange(we.params[kCheckParamIndex].id, paramValue, 0);
 
-    we.process(frames);
+    if (!we.process(frames))
+      return {};
     // Collect planar (L then R) so every surface's WAV has the same layout.
     out.insert(out.end(), outBuf.begin(), outBuf.begin() + frames);
     out.insert(out.end(), outBuf.begin() + we.eng.blockFrames,
@@ -442,7 +444,7 @@ const void* lv2CheckRetrieve(LV2_State_Handle handle, uint32_t, size_t* size, ui
     *type = 2; // the check map's answer for atom:Chunk
 
   if (flags)
-    *flags = LV2_STATE_IS_POD | LV2_STATE_IS_PORTABLE;
+    *flags = LV2_STATE_IS_POD;
 
   return bytes->data();
 }
@@ -539,6 +541,11 @@ int main(int argc, char** argv)
 
   const std::vector<float> directA = runDirect(direct, tone, -1.0);
   const std::vector<float> directB = runDirect(direct, tone, kCheckParamValue);
+  if (directA.size() != tone.size() || directB.size() != tone.size())
+  {
+    fprintf(stderr, "volum-wrapper-check : le moteur direct a signale une erreur process\n");
+    return 3;
+  }
   const std::string directHashA = sha256(directA);
   const std::string directHashB = sha256(directB);
 
@@ -671,6 +678,11 @@ int main(int argc, char** argv)
 
     std::this_thread::sleep_for(std::chrono::milliseconds(kSettleMs));
     const std::vector<float> saved = runDirect(session, tone, kCheckParamValue);
+    if (saved.size() != tone.size())
+    {
+      fprintf(stderr, "volum-wrapper-check : erreur process pendant la sauvegarde directe\n");
+      return 3;
+    }
 
     if (!session.saveState(savedState) || savedState.empty())
     {
