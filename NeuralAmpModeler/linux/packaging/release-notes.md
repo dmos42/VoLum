@@ -416,7 +416,7 @@ now, and they are not re-implementations: each is a thin format surface that `dl
 very VST3 module the zip carries and drives it through the same block loop a host drives,
 handing automation over the way a DAW does — through the block's `inputParameterChanges`.
 One engine, three sockets. The LV2 bundle's TTL files are generated from the module's own
-parameter list at build time (237 controls since the mid EQ joined), so the metadata and the
+parameter list at build time (239 controls since the Master Volume fader joined), so the metadata and the
 binary cannot drift
 apart.
 
@@ -814,7 +814,7 @@ installed stand-alone needs that refresh too.
 
 ## What was checked, by machine rather than by ear
 
-- The VST3 loads, enumerates and processes: 2 in / 2 out, MIDI in, 237 parameters; a 440 Hz
+- The VST3 loads, enumerates and processes: 2 in / 2 out, MIDI in, 239 parameters; a 440 Hz
   test tone in comes out at crest −17.0 dBFS, RMS −27.8 dBFS.
 - **The three host formats render the same bytes.** `volum-wrapper-check`, with rigs in this
   job and without rigs in the plug-in job: direct engine = LV2 = CLAP, at defaults and with a
