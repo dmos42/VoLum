@@ -1,30 +1,29 @@
-<!-- Le texte de cette page (https://github.com/dmos42/VoLum/releases/tag/v1.3.1-linux.12) .
+<!-- Le texte de cette page (https://github.com/dmos42/VoLum/releases/tag/v1.4.0-linux.1) .
      Le job `Linux AppImage` (.github/workflows/linux-appimage.yml) cree la page a partir de
      ce fichier quand un tag `v*-linux*` n'a pas encore de release, puis y depose les fichiers
      qu'il vient de construire : pousser un tag suffit, et texte et artifacts viennent du meme
      commit. Pour corriger la page sans pousser un nouveau tag :
-       gh release edit v1.3.1-linux.12 --repo dmos42/VoLum --notes-file \
+       gh release edit v1.4.0-linux.1 --repo dmos42/VoLum --notes-file \
            NeuralAmpModeler/linux/packaging/release-notes.md
      Les nombres cites viennent de test/meter-motion-test.bash, du probe, et du job lui-meme. -->
 
-VoLum 1.3.1 for Linux, x86_64: the VST3 a DAW loads, the LV2 and CLAP the other hosts load,
+VoLum 1.4.0 for Linux, x86_64: the VST3 a DAW loads, the LV2 and CLAP the other hosts load,
 and a stand-alone that needs no DAW at all.
-The amp is the one [v1.3.1-linux.23](https://github.com/dmos42/VoLum/releases/tag/v1.3.1-linux.23)
-shipped - the POST chorus pedal's **Phaser, Flanger and Rotary** voices
-([guitarlum/VoLum#33](https://github.com/guitarlum/VoLum/issues/33)),
-the **movable, variable-Q mid** with MID FREQ and MID Q knobs on both lanes
-([guitarlum/VoLum#34](https://github.com/guitarlum/VoLum/issues/34)), **MIDI learn** on
-any continuous knob ([guitarlum/VoLum#15](https://github.com/guitarlum/VoLum/issues/15)),
-the amp panel's IN and OUT meters back at the knob row's ends, and the IR library's
-Select mode and reorder arrows. Every audio path in this build is bit for bit the one
-that release rendered. The fork ships Linux only - the Linux workflows gate `main`
-itself and the doctest suite runs with zero tolerated failures (details under "The fork
-gates on Linux CI now" and "The test suite gates the branch now"). On top of v24 this
-build carries one crash fix the sanitizer probe caught - the amp-name display helper
-used to hand out a pointer into a freed snapshot (audio untouched, the golden DSP
-hashes are v24's) - quieter CI plumbing, and a **production-hardening pass** over state
-restore, the content store, Pack transactions and the Linux wrappers (details under
-"The hardening pass" below; the suite that gates it is at 1506 cases, none tolerated).
+This build carries the upstream 1.4.0 feature work ported onto the fork: the **global
+Master Volume fader bay** with twin OUT meters (details in the next section), the
+**animated fractal art gallery** for custom amps, and a fix for the Linux stand-alone's
+audio stalls under Mesa's llvmpipe software OpenGL. Everything the
+[v1.3.1-linux.27](https://github.com/dmos42/VoLum/releases/tag/v1.3.1-linux.27)
+release shipped is still here: the POST chorus pedal's **Phaser, Flanger and Rotary**
+voices, the **movable, variable-Q mid** with MID FREQ and MID Q knobs on both lanes,
+**MIDI learn** on any continuous knob, the IR library's Select mode and reorder arrows,
+and the production-hardening pass over state restore, the content store, Pack
+transactions and the Linux wrappers (details under "The hardening pass" below). With
+the Master Volume fader parked at its 0.0 dB detent and MUTE off, every audio path in
+this build is bit for bit the one that release rendered. The fork ships Linux only -
+the Linux workflows gate `main` itself and the doctest suite runs with zero tolerated
+failures (details under "The fork gates on Linux CI now" and "The test suite gates the
+branch now"; the suite that gates this build is at 1536 cases, none tolerated).
 
 v24 added what a full pass over both repositories (this one and the iPlug 2 fork)
 turned up, none of it audible on a single editor but all of it real with two open or a
@@ -48,6 +47,49 @@ Same amp as [v1.3.1-linux.11](https://github.com/dmos42/VoLum/releases/tag/v1.3.
 same 249 bundled captures, and the Wayland window and real-time scheduling work this page
 describes below ("The window follows the compositor's resize", "The editor stops starving
 the audio thread") carry over unchanged.
+
+## The Master Volume fader bay, and the update check that works
+
+Ported from [guitarlum/VoLum v1.4.0](https://github.com/guitarlum/VoLum/releases/tag/v1.4.0),
+with the fork's own conventions kept where the two disagree:
+
+- **A global Master Volume and MUTE bay** sits at the right edge of the BUILD view's
+  POST row (and in PLAY, next to the transport) and shapes the final stereo output of
+  the plug-in, after the whole chain and before the safety clipper. The fader runs
+  +6 dB down to -40 dB plus an OFF detent; the 0.0 dB detent restores the exact unity
+  gain bit-for-bit (a double-click snaps back to it, the mouse wheel steps 0.1 dB on
+  the same quantized grid as the fader and the saved value). MUTE remembers the fader:
+  unmuting puts it back where it was. The fader and MUTE are global - one pair per
+  instance, not per amp lane - and never mark a preset dirty: they are the listener's
+  volume, not part of the tone. They persist in the DAW chunk's id-tail JSON and in
+  the stand-alone's machine settings, and a project saved by an older build restores
+  at unity, unmuted.
+- **The twin OUT meters moved into the bay** (and the transport's meter bay in PLAY).
+  The fork's separate OUT meters at the knob row's end are gone - the two segmented
+  L/R ladders in the bay show the same peaks, with console-meter ballistics (faster
+  attack than release, a settle to exact zero in silence) and the same normalized
+  peak atomics feeding them that the fork already computed. The IN meter stays at the
+  row's left end.
+- **The custom-amp art picker is now a scrollable three-column gallery of the 13
+  animated fractal faces** (Nodal Rose, Spiral Crown, Harmonic Bridge, Signal
+  Labyrinth, Harmonic Weave, Octave, Volute, Carillon, Black Opal, Fanfare,
+  Switchback, Portico, Pyrite). Custom art IDs 0-5 keep their faces, every face is
+  drawn with fixed buffers (zero per-frame heap allocations), and a new pair -
+  Apollonian Orbit and Penrose Prism - is compiled in but reserved for two future
+  amp profiles, reachable only through the art-animation debug env var.
+- **The update check works on Linux now**: the fork's `VoLumHttpGet.cpp` stubbed the
+  GET out under Linux, so the gear badge never fired. Upstream's dlopen client loads
+  `libcurl.so.4` when it is installed and leaves the check off when it is not - no
+  hard dependency, no change to the privacy contract.
+- **AudioDSPTools moved up** to the two fixes upstream released through it (a
+  branchless fixed-kernel ring step and a Lanczos resampler alias that GCC 12
+  compiles), and the Linux stand-alone stops stalling under Mesa's llvmpipe software
+  OpenGL.
+
+Kept fork-side, on purpose: user data (settings, content store, log) stays under the
+XDG config dir the fork has always written (`~/.config/VoLum`) - relocating it to
+`~/.local/share` would orphan existing installs; and a hand-edited registry cannot
+reference an art face the build does not draw (unknown IDs wrap into range on load).
 
 ## The content library survives a second editor now
 
